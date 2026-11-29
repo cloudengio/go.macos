@@ -1,0 +1,240 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Path is a filesystem filter: a single file when Subtree is false, and a
+// directory with everything at or below it when Subtree is true. They
+// correspond to the SBPL literal and subpath filters respectively.
+type Path struct {
+	Path    string
+	Subtree bool
+
+	// given records the path as it was written, when Normalize resolved it to
+	// something else. Both spellings are needed: a rule has to name the
+	// resolved path to match at all, and a process reaching the file through
+	// the original path has to be able to traverse the links on the way,
+	// which is a separate grant. See resolve and Profile.ancestorFilters.
+	given string
+}
+
+// PathSet is a set of filesystem filters. The zero value grants nothing, which
+// is what makes an omitted field in a Profile a denial rather than an
+// oversight.
+type PathSet []Path
+
+// Subtree returns a PathSet matching each of paths and everything below it.
+func Subtree(paths ...string) PathSet {
+	set := make(PathSet, 0, len(paths))
+	for _, path := range paths {
+		set = append(set, Path{Path: path, Subtree: true})
+	}
+	return set
+}
+
+// Literal returns a PathSet matching each of paths exactly.
+func Literal(paths ...string) PathSet {
+	set := make(PathSet, 0, len(paths))
+	for _, path := range paths {
+		set = append(set, Path{Path: path})
+	}
+	return set
+}
+
+// Everything returns a PathSet matching the whole filesystem. It is useful as
+// the permissive side of an intersection, and as a starting point to be
+// narrowed; it is not a reasonable grant in a profile that is relied upon.
+func Everything() PathSet {
+	return Subtree("/")
+}
+
+// covers reports whether p matches everything that q matches. A subtree covers
+// itself and anything beneath it; a literal covers only itself.
+func (p Path) covers(q Path) bool {
+	if p.Path == q.Path {
+		return p.Subtree || !q.Subtree
+	}
+	if !p.Subtree {
+		return false
+	}
+	return strings.HasPrefix(q.Path, strings.TrimSuffix(p.Path, "/")+"/")
+}
+
+// resolve returns path cleaned and with every symbolic link in it resolved.
+//
+// Resolving is not a tidiness measure. Seatbelt matches the resolved path, and
+// on macOS /tmp, /var and /etc are all links into /private, so a rule naming
+// /tmp/x matches nothing at all - not even an access through /tmp/x. That is
+// among the easiest ways to write a profile that appears to grant something
+// and does not: the rule is accepted, and every access it was meant to permit
+// fails with EPERM.
+//
+// Resolving the rule is only half of it, because the path a process uses is
+// matched as the process spells it. Reaching /private/tmp/x through /tmp/x
+// also requires traversing the link at /tmp, which is a metadata read on the
+// link itself and not covered by any rule about the file. Both halves are
+// emitted by Profile.ancestorFilters, which is why the original spelling is
+// kept alongside the resolved one.
+//
+// Paths that do not exist yet are expected - an output file is the common case
+// for a write rule - so resolution falls back to the deepest ancestor that
+// does exist and re-joins the remainder to it.
+func resolve(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%w: %v", ErrPathNotAbsolute, path)
+	}
+	if strings.ContainsAny(path, "\"\\\n") {
+		return "", fmt.Errorf("%w: %v", ErrPathNotRepresentable, path)
+	}
+	cleaned := filepath.Clean(path)
+	dir, tail := cleaned, ""
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("resolving %v: %w", path, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			// Nothing in the path exists, so there is nothing to resolve.
+			return cleaned, nil
+		}
+		tail = filepath.Join(filepath.Base(dir), tail)
+		dir = parent
+	}
+}
+
+// Normalize returns the set with every path resolved, entries that are already
+// covered by another entry removed, and the remainder in a deterministic
+// order. Sets must be normalized before they are compared, merged or
+// intersected, so that two sets naming the same paths by different routes
+// behave alike. Profile.Normalize does this for a whole profile.
+func (s PathSet) Normalize() (PathSet, error) {
+	resolved := make(PathSet, 0, len(s))
+	for _, p := range s {
+		path, err := resolve(p.Path)
+		if err != nil {
+			return nil, err
+		}
+		given := p.given
+		if given == "" && path != filepath.Clean(p.Path) {
+			given = filepath.Clean(p.Path)
+		}
+		resolved = append(resolved, Path{Path: path, Subtree: p.Subtree, given: given})
+	}
+	return resolved.reduce(), nil
+}
+
+// dedup keeps one entry per path and filter kind, preferring one that records
+// an unresolved spelling, so that merging two sets which name the same file by
+// different routes keeps the traversal grant either of them needed.
+func (s PathSet) dedup() PathSet {
+	kept := make(PathSet, 0, len(s))
+	for _, p := range s {
+		replaced := false
+		for i, q := range kept {
+			if q.Path != p.Path || q.Subtree != p.Subtree {
+				continue
+			}
+			if q.given == "" {
+				kept[i] = p
+			}
+			replaced = true
+			break
+		}
+		if !replaced {
+			kept = append(kept, p)
+		}
+	}
+	return kept
+}
+
+// reduce removes every entry that another entry already covers, keeping the
+// first of any duplicates, and sorts what is left.
+func (s PathSet) reduce() PathSet {
+	s = s.dedup()
+	kept := make(PathSet, 0, len(s))
+	for i, p := range s {
+		covered := false
+		for j, q := range s {
+			// Two entries cover each other only when they are identical, in
+			// which case the earlier one is the one kept.
+			if i != j && q.covers(p) && (!p.covers(q) || j < i) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			kept = append(kept, p)
+		}
+	}
+	slices.SortFunc(kept, func(a, b Path) int {
+		if a.Path != b.Path {
+			return strings.Compare(a.Path, b.Path)
+		}
+		switch {
+		case a.Subtree == b.Subtree:
+			return 0
+		case a.Subtree:
+			return -1
+		}
+		return 1
+	})
+	return kept
+}
+
+// Merge returns the entries matched by either set, which is to say a set that
+// grants at least as much as each of them. Both sets must be normalized.
+func (s PathSet) Merge(t PathSet) PathSet {
+	merged := make(PathSet, 0, len(s)+len(t))
+	merged = append(merged, s...)
+	merged = append(merged, t...)
+	return merged.reduce()
+}
+
+// Intersect returns the entries matched by both sets, which is to say a set
+// that grants no more than either of them. Both sets must be normalized.
+//
+// Where one entry covers the other, the narrower of the two survives: a
+// subtree intersected with a path inside it yields the inner path, and
+// disjoint entries yield nothing.
+func (s PathSet) Intersect(t PathSet) PathSet {
+	common := make(PathSet, 0, min(len(s), len(t)))
+	for _, p := range s {
+		for _, q := range t {
+			switch {
+			case q.covers(p):
+				common = append(common, p)
+			case p.covers(q):
+				common = append(common, q)
+			}
+		}
+	}
+	return common.reduce()
+}
+
+// filters renders the set as a sequence of SBPL filter expressions. Paths have
+// been validated by resolve, so quoting them cannot escape the string.
+func (s PathSet) filters() string {
+	rendered := make([]string, 0, len(s))
+	for _, p := range s {
+		kind := "literal"
+		if p.Subtree {
+			kind = "subpath"
+		}
+		rendered = append(rendered, fmt.Sprintf("(%v %q)", kind, p.Path))
+	}
+	return strings.Join(rendered, " ")
+}

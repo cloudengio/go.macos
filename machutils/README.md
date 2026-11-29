@@ -10,8 +10,7 @@ macOS kernel.
 ## Constants
 ### AppSandboxEntitlement
 ```go
-AppSandboxEntitlement = "com.apple.security.app-sandbox"
-
+const AppSandboxEntitlement = "com.apple.security.app-sandbox"
 ```
 AppSandboxEntitlement is the entitlement that places a process in the macOS
 App Sandbox.
@@ -29,10 +28,7 @@ entitlements of the running process cannot be retrieved from the kernel.
 
 ### ErrFailedToRetrieveExecutablePath
 ```go
-ErrFailedToRetrieveExecutablePath = errors.
-	New(
-		"failed to retrieve the executable path from the kernel",
-	)
+ErrFailedToRetrieveExecutablePath = errors.New("failed to retrieve the executable path from the kernel")
 
 ```
 ErrFailedToRetrieveExecutablePath is returned when the path of the running

@@ -8,7 +8,7 @@ import cloudeng.io/macos/buildtools
 ## Constants
 ### BashInstallPreamble
 ```go
-BashInstallPreamble = `#!/usr/bin/env bash
+const BashInstallPreamble = `#!/usr/bin/env bash
 set -euo pipefail
 mount="$1"
 installer_pid="$2"
@@ -17,7 +17,6 @@ target="$3"
 TARGET_USER=$(stat -f "%Su" /dev/console)
 TARGET_HOME=$(eval echo ~$TARGET_USER)
 `
-
 ```
 BashInstallPreamble is the standard preamble for install scripts used in
 pkgbuild packages.
@@ -27,8 +26,7 @@ pkgbuild packages.
 // SafariWebExtensionPointIdentifier is the NSExtensionPointIdentifier of a
 // Safari web extension, ie. one that uses the WebExtensions API and a
 // manifest.json.
-SafariWebExtensionPointIdentifier = "com.apple.Safari.web-extension"
-
+const SafariWebExtensionPointIdentifier = "com.apple.Safari.web-extension"
 ```
 
 
@@ -525,11 +523,12 @@ type BrowserType int
 ### Constants
 ### Chrome, Firefox, Safari, Edge
 ```go
-Chrome BrowserType = iota
-Firefox
-Safari
-Edge
-
+const (
+	Chrome BrowserType = iota
+	Firefox
+	Safari
+	Edge
+)
 ```
 
 
@@ -1103,10 +1102,11 @@ IconSizeMultiple represents the scale factor for icon sizes, e.g., 1x, 2x,
 ### Constants
 ### IconSize1x, IconSize2x, IconSize3x
 ```go
-IconSize1x IconSizeMultiple = 1
-IconSize2x IconSizeMultiple = 2
-IconSize3x IconSizeMultiple = 3
-
+const (
+	IconSize1x IconSizeMultiple = 1
+	IconSize2x IconSizeMultiple = 2
+	IconSize3x IconSizeMultiple = 3
+)
 ```
 
 
@@ -1439,12 +1439,13 @@ installed for the current user or for all users of the machine.
 ### Constants
 ### UserScope, SystemScope
 ```go
-// UserScope installs the manifest for the current user only.
-UserScope NativeMessagingScope = iota
-// SystemScope installs the manifest for all users, which requires
-// privileges to write outside of the user's home directory.
-SystemScope
-
+const (
+	// UserScope installs the manifest for the current user only.
+	UserScope NativeMessagingScope = iota
+	// SystemScope installs the manifest for all users, which requires
+	// privileges to write outside of the user's home directory.
+	SystemScope
+)
 ```
 
 
