@@ -7,6 +7,7 @@ package sandbox_test
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,9 +108,13 @@ func TestInvalidProfiles(t *testing.T) {
 		{"a relative path", sandbox.Profile{Read: sandbox.Subtree("usr/lib")}, sandbox.ErrPathNotAbsolute},
 		{"a quoted path", sandbox.Profile{Write: sandbox.Subtree(`/tmp/a"b`)}, sandbox.ErrPathNotRepresentable},
 		{"an escaped path", sandbox.Profile{Exec: sandbox.Literal(`/tmp/a\b`)}, sandbox.ErrPathNotRepresentable},
+		{"a path with carriage return", sandbox.Profile{Read: sandbox.Literal("/tmp/a\rb")}, sandbox.ErrPathNotRepresentable},
+		{"a path with NUL byte", sandbox.Profile{Read: sandbox.Literal("/tmp/a\x00b")}, sandbox.ErrPathNotRepresentable},
 		{"a port of zero", sandbox.Profile{LoopbackTCP: []int{0}}, sandbox.ErrInvalidPort},
 		{"a port out of range", sandbox.Profile{LoopbackTCP: []int{65536}}, sandbox.ErrInvalidPort},
 		{"a mach name with a space", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a b"}}}, sandbox.ErrInvalidMachName},
+		{"a mach name with a tab", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a\tb"}}}, sandbox.ErrInvalidMachName},
+		{"a mach name with a NUL byte", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a\x00b"}}}, sandbox.ErrInvalidMachName},
 		{"an empty mach name", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{""}}}, sandbox.ErrInvalidMachName},
 	} {
 		_, err := tc.profile.SBPL()
@@ -260,5 +265,86 @@ func TestBaselineIsDeterministic(t *testing.T) {
 	// here rather than absent.
 	if want := `(subpath "/")`; !strings.Contains(first, want) {
 		t.Errorf("got\n%v\nwant it to contain %v", first, want)
+	}
+}
+
+// TestSymlinkAncestorsPreserved verifies that unresolved symlink spellings
+// remain in path-ancestors even when the resolved entry is subsumed, merged,
+// or intersected with another spelling of the same path.
+func TestSymlinkAncestorsPreserved(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	subDir := filepath.Join(realDir, "sub")
+	if err := os.MkdirAll(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	linkA := filepath.Join(dir, "linkA")
+	linkB := filepath.Join(dir, "linkB")
+	if err := os.Symlink(realDir, linkA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkB); err != nil {
+		t.Fatal(err)
+	}
+
+	// Subsumed symlinked subpath keeps its unresolved ancestor filter.
+	p := sandbox.Profile{
+		Write: sandbox.Subtree(realDir, filepath.Join(linkA, "sub")),
+	}
+	got := sbpl(t, p)
+	if want := fmt.Sprintf("(path-ancestors %q)", filepath.Join(linkA, "sub")); !strings.Contains(got, want) {
+		t.Errorf("subsumed symlink:\n%v\nwant it to contain %v", got, want)
+	}
+
+	// Duplicate resolved paths reached via two symlinks preserve both in a
+	// deterministic order regardless of input ordering.
+	ab := sbpl(t, sandbox.Profile{Read: sandbox.Literal(filepath.Join(linkA, "sub"), filepath.Join(linkB, "sub"))})
+	ba := sbpl(t, sandbox.Profile{Read: sandbox.Literal(filepath.Join(linkB, "sub"), filepath.Join(linkA, "sub"))})
+	if ab != ba {
+		t.Errorf("order changed SBPL:\n%v\nvs\n%v", ab, ba)
+	}
+	for _, link := range []string{linkA, linkB} {
+		if want := fmt.Sprintf("(path-ancestors %q)", filepath.Join(link, "sub")); !strings.Contains(ab, want) {
+			t.Errorf("dual symlinks:\n%v\nwant it to contain %v", ab, want)
+		}
+	}
+
+	// Intersecting an already-resolved path with a symlinked spelling keeps the
+	// symlink traversal grant.
+	resolvedOnly := sandbox.Profile{Write: sandbox.Subtree(realDir)}
+	viaLink := sandbox.Profile{Write: sandbox.Subtree(linkA)}
+	bounded, err := resolvedOnly.Intersect(viaLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("(path-ancestors %q)", linkA); !strings.Contains(sbpl(t, bounded), want) {
+		t.Errorf("intersected symlink:\n%v\nwant it to contain %v", sbpl(t, bounded), want)
+	}
+}
+
+// TestSymlinkTargetValidation verifies that a symlink pointing to a path with
+// invalid SBPL characters is rejected after symlink resolution.
+func TestSymlinkTargetValidation(t *testing.T) {
+	dir := t.TempDir()
+	badTarget := filepath.Join(dir, `bad"target`)
+	if err := os.WriteFile(badTarget, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "clean-link")
+	if err := os.Symlink(badTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	_, err := (sandbox.Profile{Read: sandbox.Literal(link)}).SBPL()
+	if !errors.Is(err, sandbox.ErrPathNotRepresentable) {
+		t.Errorf("got %v, want %v", err, sandbox.ErrPathNotRepresentable)
+	}
+}
+
+// TestStdioAncestors verifies that enabling Stdio emits path-ancestors for
+// stdio devices even when Read does not cover /dev.
+func TestStdioAncestors(t *testing.T) {
+	got := sbpl(t, sandbox.Profile{Stdio: true})
+	if want := `(path-ancestors "/dev/null")`; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}
 }

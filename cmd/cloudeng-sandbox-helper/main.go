@@ -50,9 +50,6 @@ func main() {
 	}
 
 	profile := os.NewFile(profileFD, "profile")
-	if profile == nil {
-		fail("no profile on fd %v", profileFD)
-	}
 	sbpl, err := io.ReadAll(profile)
 	if err != nil {
 		fail("reading the profile from fd %v: %v", profileFD, err)

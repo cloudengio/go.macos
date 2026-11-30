@@ -38,7 +38,9 @@ import "C"
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -58,6 +60,9 @@ import (
 // The practical consequence is that a policy per command invocation means a
 // process per command invocation. See Exec.
 func Apply(profile string) error {
+	if strings.IndexByte(profile, 0) >= 0 {
+		return fmt.Errorf("%w: profile contains a NUL byte", ErrApplyFailed)
+	}
 	cProfile := C.CString(profile)
 	defer C.free(unsafe.Pointer(cProfile))
 	var cErr *C.char
@@ -66,16 +71,23 @@ func Apply(profile string) error {
 	//nolint:gocritic // dupSubExpr: reported against cgo's generated wrapper, not this call.
 	rc, errno := C.sandbox_init(cProfile, C.uint64_t(0), &cErr)
 	if rc == 0 {
+		if cErr != nil {
+			C.sandbox_free_error(cErr)
+		}
 		return nil
 	}
-	message := C.GoString(cErr)
+	var message string
 	if cErr != nil {
+		message = C.GoString(cErr)
 		C.sandbox_free_error(cErr)
 	}
 	if message == "" {
 		message = "no reason reported"
 	}
-	return fmt.Errorf("%w: %v: %w", ErrApplyFailed, message, errno)
+	if errno != nil && errno != syscall.Errno(0) {
+		return fmt.Errorf("%w: %v: %w", ErrApplyFailed, message, errno)
+	}
+	return fmt.Errorf("%w: %v", ErrApplyFailed, message)
 }
 
 // Exec applies profile to the running process and then replaces it with the
@@ -139,6 +151,12 @@ func Exec(profile string, argv, env []string) error {
 // with EINVAL, which is returned here as an error wrapping ErrCheckFailed
 // rather than as a denial.
 func Check(pid int, op Operation, path string) (bool, error) {
+	if pid < 0 || pid > math.MaxInt32 {
+		return false, fmt.Errorf("%w: invalid pid %v", ErrCheckFailed, pid)
+	}
+	if strings.IndexByte(string(op), 0) >= 0 {
+		return false, fmt.Errorf("%w: operation %q contains a NUL byte", ErrCheckFailed, op)
+	}
 	if path != "" {
 		resolved, err := resolve(path)
 		if err != nil {

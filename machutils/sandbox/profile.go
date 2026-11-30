@@ -5,6 +5,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -33,7 +34,7 @@ func (m MachSet) Normalize() (MachSet, error) {
 		return MachSet{All: true}, nil
 	}
 	for _, name := range m.Names {
-		if name == "" || strings.ContainsAny(name, "\"\\\n ") {
+		if name == "" || hasInvalidSBPLChars(name, false) {
 			return MachSet{}, fmt.Errorf("%w: %q", ErrInvalidMachName, name)
 		}
 	}
@@ -48,8 +49,7 @@ func (m MachSet) Merge(n MachSet) MachSet {
 	if m.All || n.All {
 		return MachSet{All: true}
 	}
-	return MachSet{Names: slices.Compact(slices.Sorted(slices.Values(
-		slices.Concat(m.Names, n.Names))))}
+	return MachSet{Names: mergeSorted(m.Names, n.Names)}
 }
 
 // Intersect returns a set permitting only the lookups both sets permit. Both
@@ -63,13 +63,7 @@ func (m MachSet) Intersect(n MachSet) MachSet {
 	case n.All:
 		return MachSet{Names: slices.Clone(m.Names)}
 	}
-	common := make([]string, 0, min(len(m.Names), len(n.Names)))
-	for _, name := range m.Names {
-		if slices.Contains(n.Names, name) {
-			common = append(common, name)
-		}
-	}
-	return MachSet{Names: common}
+	return MachSet{Names: intersectSorted(m.Names, n.Names)}
 }
 
 // Profile is a seatbelt policy. Everything not granted by a field is denied:
@@ -206,7 +200,7 @@ func (p Profile) Merge(q Profile) (Profile, error) {
 		Write:        p.Write.Merge(q.Write),
 		Exec:         p.Exec.Merge(q.Exec),
 		MachLookup:   p.MachLookup.Merge(q.MachLookup),
-		LoopbackTCP:  mergePorts(p.LoopbackTCP, q.LoopbackTCP),
+		LoopbackTCP:  mergeSorted(p.LoopbackTCP, q.LoopbackTCP),
 		Fork:         p.Fork || q.Fork,
 		Signal:       p.Signal || q.Signal,
 		ProcessInfo:  p.ProcessInfo || q.ProcessInfo,
@@ -238,7 +232,7 @@ func (p Profile) Intersect(q Profile) (Profile, error) {
 		Write:        p.Write.Intersect(q.Write),
 		Exec:         p.Exec.Intersect(q.Exec),
 		MachLookup:   p.MachLookup.Intersect(q.MachLookup),
-		LoopbackTCP:  intersectPorts(p.LoopbackTCP, q.LoopbackTCP),
+		LoopbackTCP:  intersectSorted(p.LoopbackTCP, q.LoopbackTCP),
 		Fork:         p.Fork && q.Fork,
 		Signal:       p.Signal && q.Signal,
 		ProcessInfo:  p.ProcessInfo && q.ProcessInfo,
@@ -248,15 +242,27 @@ func (p Profile) Intersect(q Profile) (Profile, error) {
 	}, nil
 }
 
-func mergePorts(a, b []int) []int {
-	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(a, b))))
+func mergeSorted[T cmp.Ordered](a, b []T) []T {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	merged := slices.Concat(a, b)
+	slices.Sort(merged)
+	return slices.Compact(merged)
 }
 
-func intersectPorts(a, b []int) []int {
-	common := make([]int, 0, min(len(a), len(b)))
-	for _, port := range a {
-		if slices.Contains(b, port) {
-			common = append(common, port)
+func intersectSorted[T cmp.Ordered](a, b []T) []T {
+	common := make([]T, 0, min(len(a), len(b)))
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] < b[j]:
+			i++
+		case b[j] < a[i]:
+			j++
+		default:
+			common = append(common, a[i])
+			i++
+			j++
 		}
 	}
 	return common
@@ -357,14 +363,19 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 // /var both are - has to traverse the link, which no rule about the file
 // covers. Neither failure reports anything beyond EPERM on the open.
 func (p Profile) ancestorFilters() string {
-	paths := make([]string, 0, len(p.Read)+len(p.Write)+len(p.Exec))
+	capHint := len(p.Read) + len(p.Write) + len(p.Exec)
+	if p.Stdio {
+		capHint += len(stdioDevices)
+	}
+	paths := make([]string, 0, capHint)
 	for _, set := range []PathSet{p.Read, p.Write, p.Exec} {
 		for _, path := range set {
 			paths = append(paths, path.Path)
-			if path.given != "" {
-				paths = append(paths, path.given)
-			}
+			paths = append(paths, path.given...)
 		}
+	}
+	if p.Stdio {
+		paths = append(paths, stdioDevices...)
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)

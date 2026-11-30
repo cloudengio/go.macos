@@ -20,12 +20,13 @@ type Path struct {
 	Path    string
 	Subtree bool
 
-	// given records the path as it was written, when Normalize resolved it to
-	// something else. Both spellings are needed: a rule has to name the
-	// resolved path to match at all, and a process reaching the file through
-	// the original path has to be able to traverse the links on the way,
-	// which is a separate grant. See resolve and Profile.ancestorFilters.
-	given string
+	// given records the paths as they were written, when Normalize resolved
+	// them to this entry (or to an entry this entry covers). Both spellings are
+	// needed: a rule has to name the resolved path to match at all, and a
+	// process reaching the file through an original path has to be able to
+	// traverse the links on the way, which is a separate grant. See resolve
+	// and Profile.ancestorFilters.
+	given []string
 }
 
 // PathSet is a set of filesystem filters. The zero value grants nothing, which
@@ -89,11 +90,23 @@ func (p Path) covers(q Path) bool {
 // Paths that do not exist yet are expected - an output file is the common case
 // for a write rule - so resolution falls back to the deepest ancestor that
 // does exist and re-joins the remainder to it.
+// hasInvalidSBPLChars reports whether s contains characters that cannot be
+// represented safely in an SBPL quoted string (control characters, quotes,
+// backslashes, and spaces when allowSpace is false).
+func hasInvalidSBPLChars(s string, allowSpace bool) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || (!allowSpace && r == ' ') {
+			return true
+		}
+	}
+	return false
+}
+
 func resolve(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("%w: %v", ErrPathNotAbsolute, path)
 	}
-	if strings.ContainsAny(path, "\"\\\n") {
+	if hasInvalidSBPLChars(path, true) {
 		return "", fmt.Errorf("%w: %v", ErrPathNotRepresentable, path)
 	}
 	cleaned := filepath.Clean(path)
@@ -101,7 +114,11 @@ func resolve(path string) (string, error) {
 	for {
 		resolved, err := filepath.EvalSymlinks(dir)
 		if err == nil {
-			return filepath.Join(resolved, tail), nil
+			out := filepath.Join(resolved, tail)
+			if hasInvalidSBPLChars(out, true) {
+				return "", fmt.Errorf("%w: %v", ErrPathNotRepresentable, out)
+			}
+			return out, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("resolving %v: %w", path, err)
@@ -128,56 +145,68 @@ func (s PathSet) Normalize() (PathSet, error) {
 		if err != nil {
 			return nil, err
 		}
-		given := p.given
-		if given == "" && path != filepath.Clean(p.Path) {
-			given = filepath.Clean(p.Path)
+		cleaned := filepath.Clean(p.Path)
+		given := slices.Clone(p.given)
+		if path != cleaned && !slices.Contains(given, cleaned) {
+			given = append(given, cleaned)
 		}
 		resolved = append(resolved, Path{Path: path, Subtree: p.Subtree, given: given})
 	}
 	return resolved.reduce(), nil
 }
 
-// dedup keeps one entry per path and filter kind, preferring one that records
-// an unresolved spelling, so that merging two sets which name the same file by
-// different routes keeps the traversal grant either of them needed.
+// dedup keeps one entry per path and filter kind, merging unresolved
+// spellings from duplicates so that merging sets naming the same file by
+// different routes keeps every traversal grant needed.
 func (s PathSet) dedup() PathSet {
 	kept := make(PathSet, 0, len(s))
 	for _, p := range s {
-		replaced := false
+		idx := -1
 		for i, q := range kept {
-			if q.Path != p.Path || q.Subtree != p.Subtree {
-				continue
+			if q.Path == p.Path && q.Subtree == p.Subtree {
+				idx = i
+				break
 			}
-			if q.given == "" {
-				kept[i] = p
-			}
-			replaced = true
-			break
 		}
-		if !replaced {
-			kept = append(kept, p)
+		if idx >= 0 {
+			kept[idx].given = mergeSorted(kept[idx].given, p.given)
+			continue
 		}
+		p.given = mergeSorted(nil, p.given)
+		kept = append(kept, p)
 	}
 	return kept
 }
 
-// reduce removes every entry that another entry already covers, keeping the
-// first of any duplicates, and sorts what is left.
+// reduce removes every entry that another entry already covers, transferring
+// unresolved spellings from covered entries to the covering entry so symlink
+// traversal grants are preserved, and sorts what is left.
 func (s PathSet) reduce() PathSet {
 	s = s.dedup()
 	kept := make(PathSet, 0, len(s))
+	var dropped []Path
 	for i, p := range s {
 		covered := false
 		for j, q := range s {
-			// Two entries cover each other only when they are identical, in
-			// which case the earlier one is the one kept.
-			if i != j && q.covers(p) && (!p.covers(q) || j < i) {
+			if i != j && q.covers(p) {
 				covered = true
 				break
 			}
 		}
-		if !covered {
-			kept = append(kept, p)
+		if covered {
+			if len(p.given) > 0 {
+				dropped = append(dropped, p)
+			}
+			continue
+		}
+		kept = append(kept, p)
+	}
+	for _, p := range dropped {
+		for k := range kept {
+			if kept[k].covers(p) {
+				kept[k].given = mergeSorted(kept[k].given, p.given)
+				break
+			}
 		}
 	}
 	slices.SortFunc(kept, func(a, b Path) int {
@@ -215,6 +244,10 @@ func (s PathSet) Intersect(t PathSet) PathSet {
 	for _, p := range s {
 		for _, q := range t {
 			switch {
+			case q.covers(p) && p.covers(q):
+				merged := p
+				merged.given = mergeSorted(p.given, q.given)
+				common = append(common, merged)
 			case q.covers(p):
 				common = append(common, p)
 			case p.covers(q):

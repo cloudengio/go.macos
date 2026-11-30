@@ -23,7 +23,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -90,12 +89,15 @@ func operation() (func() error, error) {
 func write() error {
 	// The file is created rather than written to an existing one so that the
 	// operation checked is one a policy scoped to a directory governs.
-	path := filepath.Join(*writeFlag)
+	path := *writeFlag
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
 	return os.Remove(path)
 }
 

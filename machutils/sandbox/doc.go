@@ -11,10 +11,6 @@
 // process starts rather than when its binary is signed. That is what makes a
 // different policy per command invocation possible.
 //
-// Three properties of the mechanism shape every use of this package, and all
-// three were measured rather than assumed. See sandbox.md in the root of this
-// repository for the measurements and for the design they lead to.
-//
 // First, a profile is applied once per process. It is inherited by children
 // and survives exec, but a process that is already sandboxed cannot apply a
 // second profile at all: [Apply] fails with EPERM, whether the second profile
@@ -43,8 +39,7 @@
 // every directory on the way to it; and scoping reads by path requires
 // permitting a read of the root directory itself. [Profile.SBPL] emits the
 // rules all three need, which is the main reason to build a profile with
-// [Profile] rather than write one by hand and pass it to [Apply]. §2.6 and
-// §2.7 of sandbox.md have the measurements.
+// [Profile] rather than write one by hand and pass it to [Apply].
 //
 // Seatbelt is containment for a cooperative but untrusted process, not
 // isolation. Note in particular that denying network access is not by itself

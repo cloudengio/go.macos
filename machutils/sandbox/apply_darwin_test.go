@@ -9,7 +9,9 @@ package sandbox_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -108,7 +110,11 @@ func unusedPort(t *testing.T) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := listener.Addr().(*net.TCPAddr).Port
+	tcpAddr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok {
+		t.Fatalf("expected *net.TCPAddr, got %T", listener.Addr())
+	}
+	port := tcpAddr.Port
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +142,7 @@ func TestWriteConfinement(t *testing.T) {
 	}{
 		{"inside the writable subtree", filepath.Join(allowed, "f"), "ok"},
 		{"in its parent", filepath.Join(dir, "f"), "EPERM"},
-		{"somewhere else entirely", filepath.Join(os.TempDir(), "sandbox-test-f"), "EPERM"},
+		{"somewhere else entirely", filepath.Join(t.TempDir(), "sandbox-test-f"), "EPERM"},
 	} {
 		if got := outcome(t, profile, "-write", tc.path); got != tc.want {
 			t.Errorf("%v: writing %v: got %v, want %v", tc.name, tc.path, got, tc.want)
@@ -345,7 +351,10 @@ func TestExec(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stdout, stderr, _ := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", script)
+		stdout, stderr, err := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", script)
+		if err == nil {
+			t.Errorf("expected /bin/sh without /bin/bash exec permission to fail")
+		}
 		if strings.Contains(stdout, "wrote-inside") {
 			t.Errorf("the command ran: got %q, want it not to have run", stdout)
 		}
@@ -407,5 +416,21 @@ func TestExecDeniedEntirely(t *testing.T) {
 	p := sandbox.Baseline()
 	if _, stderr, err := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", "echo ran"); err == nil {
 		t.Errorf("the command ran under a profile granting no exec (stderr: %s)", stderr)
+	}
+}
+
+// TestValidation verifies preflight validation errors in Apply and Check before
+// reaching libsandbox.
+func TestValidation(t *testing.T) {
+	if err := sandbox.Apply("(version 1)\x00(deny default)"); !errors.Is(err, sandbox.ErrApplyFailed) {
+		t.Errorf("Apply with NUL byte: got %v, want %v", err, sandbox.ErrApplyFailed)
+	}
+	for _, pid := range []int{-1, math.MaxInt32 + 1} {
+		if _, err := sandbox.Check(pid, sandbox.OpSysctlRead, ""); !errors.Is(err, sandbox.ErrCheckFailed) {
+			t.Errorf("Check with pid %v: got %v, want %v", pid, err, sandbox.ErrCheckFailed)
+		}
+	}
+	if _, err := sandbox.Check(0, sandbox.Operation("sysctl-read\x00"), ""); !errors.Is(err, sandbox.ErrCheckFailed) {
+		t.Errorf("Check with NUL op: got %v, want %v", err, sandbox.ErrCheckFailed)
 	}
 }
