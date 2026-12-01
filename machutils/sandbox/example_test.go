@@ -1,0 +1,317 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+//go:build darwin
+
+package sandbox_test
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+
+	"cloudeng.io/macos/machutils/sandbox"
+)
+
+// Example composes a policy for one invocation of one command: it may read the
+// project it was pointed at, write only the output directory inside it, run
+// only the binary it was asked to run, and reach only the proxy whose port is
+// not known until launch time.
+//
+// The order of the three steps is the whole of the model. Baseline is merged
+// with the invocation's grants, which widens, and the result is then clamped by
+// Intersect, which cannot widen anything: whatever a per-command policy asks
+// for, the outcome grants nothing the bound does not. Putting the bound into
+// the merge instead would make it one more thing being added up rather than a
+// limit on the total.
+func Example() {
+	// What this invocation is allowed to do, as the caller asking for it sees
+	// it. Nothing here is trusted to be reasonable.
+	grants := sandbox.Profile{
+		Read:        sandbox.Subtree("/private/tmp/project"),
+		Write:       sandbox.Subtree("/private/tmp/project/out"),
+		Exec:        sandbox.Literal("/usr/bin/true"),
+		LoopbackTCP: []int{8080},
+	}
+
+	// Baseline grants what a dynamically linked binary needs in order to start
+	// at all, and no writes, no exec and no network.
+	profile, err := sandbox.Baseline().Merge(grants)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// The outer bound: the most any invocation may be granted, whatever it
+	// asked for. Baseline reads the whole filesystem, so without this the
+	// merge above would too.
+	bound := sandbox.Baseline()
+	bound.Read = sandbox.Subtree("/usr", "/bin", "/System", "/private/tmp/project")
+	bound.Write = sandbox.Subtree("/private/tmp/project")
+	bound.Exec = sandbox.Subtree("/usr/bin")
+	bound.LoopbackTCP = []int{8080}
+
+	profile, err = profile.Intersect(bound)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	sbpl, err := profile.SBPL()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Print(sbpl)
+
+	// Output:
+	// (version 1)
+	// (deny default)
+	// (allow process-fork)
+	// (allow process-info*)
+	// (allow signal)
+	// (allow sysctl-read)
+	// (allow ipc-posix-shm-read*)
+	// (allow mach-lookup)
+	// (allow file-read-metadata (path-ancestors "/System") (path-ancestors "/bin") (path-ancestors "/dev/dtracehelper") (path-ancestors "/dev/null") (path-ancestors "/dev/stderr") (path-ancestors "/dev/stdout") (path-ancestors "/dev/tty") (path-ancestors "/dev/urandom") (path-ancestors "/dev/zero") (path-ancestors "/private/tmp/project/out") (path-ancestors "/usr/bin/true"))
+	// (allow file-read* file-map-executable (subpath "/System") (subpath "/bin") (subpath "/private/tmp/project") (subpath "/usr"))
+	// (allow file-read* (literal "/"))
+	// (allow file-write* (subpath "/private/tmp/project/out"))
+	// (allow process-exec (literal "/usr/bin/true"))
+	// (allow file-read* file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/urandom") (literal "/dev/tty") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/dtracehelper"))
+	// (allow network-outbound (remote tcp "localhost:8080"))
+}
+
+// ExampleProfile_Merge shows that merging widens, which is what assembling a
+// profile out of a baseline and a command's needs amounts to. The direction
+// matters: the result is only as narrow as the loosest of its inputs, so a
+// limit does not belong in either of them.
+func ExampleProfile_Merge() {
+	base := sandbox.Profile{
+		Exec:        sandbox.Literal("/bin/sh"),
+		LoopbackTCP: []int{8080},
+	}
+	// /bin/sh re-execs itself as /bin/bash, so a profile naming only the
+	// command asked for aborts it during exec with nothing to say why.
+	more := sandbox.Profile{
+		Exec:        sandbox.Literal("/bin/bash"),
+		LoopbackTCP: []int{9090},
+	}
+
+	merged, err := base.Merge(more)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, p := range merged.Exec {
+		fmt.Println("exec", p.Path)
+	}
+	fmt.Println("ports", merged.LoopbackTCP)
+
+	// Output:
+	// exec /bin/bash
+	// exec /bin/sh
+	// ports [8080 9090]
+}
+
+// ExampleProfile_Intersect shows an outer bound being applied to a policy that
+// asked for more than it. Intersect is the only composition that can be
+// trusted not to grant something neither input did, which is what makes it the
+// one to put between a caller's request and what is applied.
+//
+// Note that the kernel will not do this: a profile can be applied only once per
+// process and cannot be narrowed afterwards, so the intersection is computed
+// here and a single, already narrow profile is what the process applies.
+func ExampleProfile_Intersect() {
+	requested := sandbox.Profile{
+		Read:        sandbox.Everything(),
+		Write:       sandbox.Subtree("/private/tmp"),
+		LoopbackTCP: []int{8080, 9090},
+		Fork:        true,
+	}
+	bound := sandbox.Profile{
+		Read:        sandbox.Subtree("/usr/lib"),
+		Write:       sandbox.Subtree("/private/tmp/project/out"),
+		LoopbackTCP: []int{8080},
+	}
+
+	allowed, err := requested.Intersect(bound)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, p := range allowed.Read {
+		fmt.Println("read", p.Path)
+	}
+	// The narrower of the two survives: a write to the whole of /private/tmp
+	// was asked for and only the one directory inside it is granted.
+	for _, p := range allowed.Write {
+		fmt.Println("write", p.Path)
+	}
+	fmt.Println("ports", allowed.LoopbackTCP)
+	// The bound did not grant it, so neither does the result.
+	fmt.Println("fork", allowed.Fork)
+
+	// Output:
+	// read /usr/lib
+	// write /private/tmp/project/out
+	// ports [8080]
+	// fork false
+}
+
+// ExamplePathSet_Intersect shows how paths narrow against each other: a
+// subtree intersected with something inside it yields the inside, and two
+// paths with nothing in common yield nothing at all rather than either of them.
+func ExamplePathSet_Intersect() {
+	outer, err := sandbox.Subtree("/usr", "/private/tmp").Normalize()
+	if err != nil {
+		log.Fatal(err)
+	}
+	inner, err := sandbox.Subtree("/usr/lib").Merge(
+		sandbox.Literal("/private/etc/hosts")).Normalize()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	for _, p := range outer.Intersect(inner) {
+		fmt.Println(p.Path, p.Subtree)
+	}
+
+	// Output:
+	// /usr/lib true
+}
+
+// ExampleSubtree shows why a path set resolves what it is given, and why it
+// keeps what it was given as well.
+//
+// Seatbelt matches resolved paths, and on macOS /tmp is a link into /private,
+// so a rule naming /tmp/x matches nothing - not even an access through /tmp/x.
+// That is the easiest way to write a profile that appears to grant something
+// and does not: the profile compiles, and every access it was meant to permit
+// fails with EPERM. Profile.SBPL also emits the grants needed to traverse the
+// link, which no rule about the file itself covers.
+func ExampleSubtree() {
+	set, err := sandbox.Subtree("/tmp/project").Normalize()
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(set[0].Path)
+
+	// Output:
+	// /private/tmp/project
+}
+
+// ExampleApply shows a process confining itself. It has no output because it
+// cannot be run as a test: a profile cannot be removed, widened or replaced, so
+// applying one here would confine the rest of the test binary's run - every
+// later test included - and nothing could undo it. That is also why this
+// package's own tests exercise each case in a subprocess of its own.
+//
+// A profile a running process applies to itself can be far tighter than one it
+// can exec under, since nothing has to satisfy a dynamic loader afterwards.
+func ExampleApply() {
+	profile := sandbox.Profile{
+		// Nothing may be written, nothing executed and nothing reached over
+		// the network: everything a Profile does not grant is denied.
+		Read:       sandbox.Subtree("/usr/lib", "/private/etc"),
+		MachLookup: sandbox.MachSet{Names: []string{"com.apple.system.notification_center"}},
+		SysctlRead: true,
+		Stdio:      true,
+	}
+	sbpl, err := profile.SBPL()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := sandbox.Apply(sbpl); err != nil {
+		log.Fatal(err)
+	}
+	// From here on this process, and anything it goes on to exec, can do no
+	// more than the profile allows. A second Apply fails with EPERM whether it
+	// would widen the policy or narrow it.
+}
+
+// ExampleExec shows the one way a policy is attached to a command invocation:
+// the process that is about to become the command applies the profile, and
+// then becomes it. It has no output for the same reason as ExampleApply, and
+// one more - Exec returns only on failure.
+//
+// This is what a helper binary does, not what a long-lived process does. A
+// caller that wants to run several commands under different policies needs a
+// fresh process for each, since the first profile applied is the only one that
+// process will ever have. See cmd/cloudeng-sandbox-helper and Example_broker.
+func ExampleExec() {
+	profile, err := sandbox.Baseline().Merge(sandbox.Profile{
+		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
+		Write: sandbox.Subtree("/private/tmp/project/out"),
+		Fork:  true,
+		Stdio: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	sbpl, err := profile.SBPL()
+	if err != nil {
+		log.Fatal(err)
+	}
+	argv := []string{"/bin/sh", "-c", ": > /private/tmp/project/out/w"}
+	// Exec does not return on success: this process is the command now.
+	log.Fatal(sandbox.Exec(sbpl, argv, os.Environ()))
+}
+
+// Example_broker shows the caller's side of the same thing, which is where the
+// policy decisions belong. It has no output because it depends on a built
+// helper binary and on the directories a real policy would name.
+//
+// The process doing this must not itself be confined. It is not a privilege it
+// holds so much as the absence of one it cannot regain: it has to be able to
+// spawn a process that applies a profile, and a confined process cannot, since
+// the profile it is already under is the only one its children will ever get.
+//
+// The profile travels on a descriptor rather than as a path or an argument, so
+// that there is no file to be swapped between being written and being read, and
+// no copy of the policy in the confined process's own arguments.
+func Example_broker() {
+	profile, err := sandbox.Baseline().Merge(sandbox.Profile{
+		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
+		Write: sandbox.Subtree("/private/tmp/project/out"),
+		Fork:  true,
+		Stdio: true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	sbpl, err := profile.SBPL()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// The helper reads the profile from the first descriptor after the
+	// standard three, which is what ExtraFiles assigns.
+	cmd := exec.Command("cloudeng-sandbox-helper", //nolint:gosec // the command is a literal
+		"/bin/sh", "-c", ": > /private/tmp/project/out/w")
+	cmd.ExtraFiles = []*os.File{read}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		log.Fatal(err)
+	}
+	// The child has its own copy of the read end now, and this one would
+	// otherwise keep the pipe open against itself.
+	if err := read.Close(); err != nil {
+		log.Fatal(err)
+	}
+	if _, err := write.WriteString(sbpl); err != nil {
+		log.Fatal(err)
+	}
+	// The helper reads to end of file, so the policy is not complete until the
+	// write end is closed.
+	if err := write.Close(); err != nil {
+		log.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		log.Fatal(err)
+	}
+	// The profile is also the record of what that invocation was allowed to
+	// do: SBPL renders deterministically, so it can be logged and compared.
+}
