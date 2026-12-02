@@ -16,13 +16,19 @@ cloudeng.io/macos/machutils/seatbelt.Profile, and [Compose] turns the
 
 Most of them are the essential vocabulary every implementation of
 [permissions.Config] must provide, and mean here what they mean anywhere:
-read_fs, write_fs, exec_fs, their _file variants, and net_connect. The rest
-are specific to seatbelt - mach_lookup and process - and a configuration
-using them is naming the platform it needs. What a profile cannot enforce as
-written is refused when the configuration is compiled: net_connect confines
-egress to named ports on the loopback interface, which is what running a
-command against a local proxy needs, and a target naming anything else is an
-error rather than something quietly narrowed.
+read_fs, write_fs, exec_fs, their _file variants, net_connect and signal.
+The rest are specific to seatbelt - mach_lookup and process - and a
+configuration using them is naming the platform it needs. What a profile
+cannot enforce as written is refused when the configuration is compiled:
+net_connect confines egress to named ports on the loopback interface,
+which is what running a command against a local proxy needs, and a target
+naming anything else is an error rather than something quietly narrowed.
+
+Every target signal accepts is expressible, which was measured rather than
+assumed; [SignalPermission] documents the mapping and the two cases where
+it is not one to one. Signals to the command's own process are permitted by
+every profile, because the kernel does not gate them and no filter withholds
+them.
 
 # What the match does and does not do
 
@@ -54,12 +60,12 @@ by the pattern that matched.
 # Granting and withholding
 
 Polarity comes from the configuration, not from the permission: a plain
-expression grants and a ! expression withholds. Read, write and exec can be
-withheld, since a profile can exclude paths from what it grants. The other
-dimensions cannot - a profile has no way to withhold one Mach service while
-granting the rest, or one port - so !mach_lookup(...), !net_connect(...)
-and !process(...) are refused by [Compose] rather than accepted and silently
-ignored.
+expression grants and a ! expression withholds. Read, write and exec
+can be withheld, since a profile can exclude paths from what it grants.
+The other dimensions cannot - a profile has no way to withhold one Mach
+service while granting the rest, or one port, or one class of signal target
+- so !mach_lookup(...), !net_connect(...), !signal(...) and !process(...)
+are refused by [Compose] rather than accepted and silently ignored.
 
 ## Constants
 ### KindMach, KindProcess
@@ -80,21 +86,28 @@ is described differently by every mechanism that has it. The filesystem and
 outbound network dimensions use the essential kinds, so a configuration
 written in them says the same thing here as anywhere else.
 
-### CapFork, CapSignal, CapProcessInfo, CapSysctlRead, CapPOSIXShmRead, CapStdio
+### CapFork, CapProcessInfo, CapSysctlRead, CapPOSIXShmRead, CapStdio
 ```go
 const (
 	CapFork         = "fork"
-	CapSignal       = "signal"
 	CapProcessInfo  = "process_info"
 	CapSysctlRead   = "sysctl_read"
 	CapPOSIXShmRead = "posix_shm_read"
 	CapStdio        = "stdio"
 )
 ```
-The capabilities accepted by the process permission function. All of
-them are needed to start a dynamically linked binary, which is what
-seatbelt.Baseline grants; a profile applied by an already running process
-can do without most of them.
+The capabilities accepted by the process permission function. They are what
+seatbelt.Baseline grants, which is more than starting a binary requires;
+see [seatbelt.Profile] for which were measured to be needed and why the rest
+are granted anyway.
+
+CapFork is the one that decides whether a command can run another program at
+all, so a configuration naming it is granting more than it may look like.
+
+Signalling is not among them. It is governed by the essential signal
+function, which names the processes a command may signal rather than
+granting the operation outright; see [SignalPermission]. Two ways to say the
+same thing would differ the moment one of them gained a target.
 
 
 
@@ -413,6 +426,75 @@ The names are those listed by Capabilities.
 func (ProcessRequest) Kind() string
 ```
 Kind returns KindProcess.
+
+
+
+
+### Type SignalPermission
+```go
+type SignalPermission struct {
+	// contains filtered or unexported fields
+}
+```
+SignalPermission is the compiled form of signal, the essential permission
+function governing which processes a command may signal.
+
+Every target the function accepts is expressible in a profile, which was
+measured rather than assumed, so nothing here is refused as unenforceable:
+
+    none           no rule
+    self           no rule
+    process-group  (allow signal (target pgrp))
+    others         (allow signal)
+    any            (allow signal)
+
+Two of those pairings are worth the explanation. none and self both render
+nothing because a process can always signal itself: measured under (deny
+default) with no signal rule at all, a signal to self succeeds, and there
+is no filter that withholds it. And others, which the configuration defines
+as every process except this one, renders the same unfiltered rule as any,
+which differs from it only in including this one - so the rule is exact
+rather than a widening. SBPL's own (target others) is not used: it compiles,
+and was measured to grant nothing whatsoever.
+
+### Methods
+
+```go
+func (*SignalPermission) Kind() string
+```
+Kind returns permissions.KindSignal.
+
+
+```go
+func (p *SignalPermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
+```
+Match reports whether req is a signal the profile this permission
+contributes to permits.
+
+As with [NetPermission.Match] it answers for the profile rather than for
+the target as written, and the two differ in one case: a signal to the
+process itself is permitted by every profile, so it is reported as permitted
+even where the target does not name it. Answering by target would report a
+restriction no profile carries.
+
+
+```go
+func (p *SignalPermission) Signals() seatbelt.Signals
+```
+Signals returns the destinations the permission grants, as a profile
+expresses them.
+
+
+```go
+func (p *SignalPermission) String() string
+```
+String renders the permission as the expression it was written as.
+
+
+```go
+func (p *SignalPermission) Target() permissions.SignalTarget
+```
+Target returns the target the permission was written with.
 
 
 

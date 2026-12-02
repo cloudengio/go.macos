@@ -263,13 +263,18 @@ type Profile struct {
 	// names for it.
 	Outbound []Endpoint
 
-	// Fork permits process-fork, Signal permits signalling, ProcessInfo
-	// permits reading process information, SysctlRead permits sysctl reads and
-	// POSIXShmRead permits reading POSIX shared memory.
+	// Signal is the set of processes this profile permits signalling. See
+	// Signals: the zero value permits none of them, and signals to the process
+	// itself are permitted whatever it says.
+	Signal Signals
+
+	// Fork permits process-fork, ProcessInfo permits reading process
+	// information, SysctlRead permits sysctl reads and POSIXShmRead permits
+	// reading POSIX shared memory.
 	//
 	// Only SysctlRead was measured to be needed to start a binary, and only by
 	// the Go runtime, which cannot determine the system page size without it
-	// and dies before main. /bin/sh, /bin/echo and python3 start with all five
+	// and dies before main. /bin/sh, /bin/echo and python3 start with all four
 	// denied.
 	//
 	// Fork is what gates child processes: with process-fork denied, fork and
@@ -278,16 +283,7 @@ type Profile struct {
 	// not Fork was measured to replace itself with another image through
 	// execve - so a profile that is meant to prevent a command running another
 	// program has to deny both, and Exec is the one that can name paths.
-	//
-	// Signal is unfiltered, so it permits signalling processes other than this
-	// one. It is not needed in order to signal this one: signals to self were
-	// measured to be permitted under (deny default) with no signal rule at
-	// all, which is why the Go runtime's own use of them survives Signal being
-	// false. Seatbelt can filter signals by target class and by signal number,
-	// which this field does not yet express: it renders an unfiltered
-	// (allow signal) or nothing at all.
 	Fork         bool
-	Signal       bool
 	ProcessInfo  bool
 	SysctlRead   bool
 	POSIXShmRead bool
@@ -334,7 +330,7 @@ func Baseline() Profile {
 		Read:         Everything(),
 		MachLookup:   MachSet{All: true},
 		Fork:         true,
-		Signal:       true,
+		Signal:       AllSignals,
 		ProcessInfo:  true,
 		SysctlRead:   true,
 		POSIXShmRead: true,
@@ -447,7 +443,7 @@ func (p Profile) widen(q Profile) Profile {
 		MachLookup:   p.MachLookup.merge(q.MachLookup),
 		Outbound:     mergeSortedFunc(p.Outbound, q.Outbound, Endpoint.compare),
 		Fork:         p.Fork || q.Fork,
-		Signal:       p.Signal || q.Signal,
+		Signal:       p.Signal.widen(q.Signal),
 		ProcessInfo:  p.ProcessInfo || q.ProcessInfo,
 		SysctlRead:   p.SysctlRead || q.SysctlRead,
 		POSIXShmRead: p.POSIXShmRead || q.POSIXShmRead,
@@ -465,7 +461,7 @@ func (p Profile) clamp(q Profile) Profile {
 		MachLookup:   p.MachLookup.intersect(q.MachLookup),
 		Outbound:     intersectSortedFunc(p.Outbound, q.Outbound, Endpoint.compare),
 		Fork:         p.Fork && q.Fork,
-		Signal:       p.Signal && q.Signal,
+		Signal:       p.Signal.clamp(q.Signal),
 		ProcessInfo:  p.ProcessInfo && q.ProcessInfo,
 		SysctlRead:   p.SysctlRead && q.SysctlRead,
 		POSIXShmRead: p.POSIXShmRead && q.POSIXShmRead,
@@ -536,14 +532,16 @@ func (p Profile) writeOperations(out *strings.Builder) {
 		granted bool
 		rule    string
 	}{
-		{p.Fork, "process-fork"},
-		{p.ProcessInfo, "process-info*"},
-		{p.Signal, "signal"},
-		{p.SysctlRead, "sysctl-read"},
-		{p.POSIXShmRead, "ipc-posix-shm-read*"},
+		{p.Fork, "(allow process-fork)"},
+		{p.ProcessInfo, "(allow process-info*)"},
+		// Signals are filtered by target, so this one is not of the form the
+		// others are; see Signals.
+		{p.Signal != NoSignals, p.Signal.rule()},
+		{p.SysctlRead, "(allow sysctl-read)"},
+		{p.POSIXShmRead, "(allow ipc-posix-shm-read*)"},
 	} {
 		if op.granted {
-			fmt.Fprintf(out, "(allow %v)\n", op.rule)
+			fmt.Fprintf(out, "%v\n", op.rule)
 		}
 	}
 	switch {

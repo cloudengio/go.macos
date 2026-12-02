@@ -14,13 +14,19 @@
 //
 // Most of them are the essential vocabulary every implementation of
 // [permissions.Config] must provide, and mean here what they mean anywhere:
-// read_fs, write_fs, exec_fs, their _file variants, and net_connect. The rest
-// are specific to seatbelt - mach_lookup and process - and a configuration
-// using them is naming the platform it needs. What a profile cannot enforce as
-// written is refused when the configuration is compiled: net_connect confines
-// egress to named ports on the loopback interface, which is what running a
-// command against a local proxy needs, and a target naming anything else is an
-// error rather than something quietly narrowed.
+// read_fs, write_fs, exec_fs, their _file variants, net_connect and signal.
+// The rest are specific to seatbelt - mach_lookup and process - and a
+// configuration using them is naming the platform it needs. What a profile
+// cannot enforce as written is refused when the configuration is compiled:
+// net_connect confines egress to named ports on the loopback interface, which
+// is what running a command against a local proxy needs, and a target naming
+// anything else is an error rather than something quietly narrowed.
+//
+// Every target signal accepts is expressible, which was measured rather than
+// assumed; [SignalPermission] documents the mapping and the two cases where it
+// is not one to one. Signals to the command's own process are permitted by
+// every profile, because the kernel does not gate them and no filter
+// withholds them.
 //
 // # What the match does and does not do
 //
@@ -55,7 +61,7 @@
 // expression grants and a ! expression withholds. Read, write and exec can be
 // withheld, since a profile can exclude paths from what it grants. The other
 // dimensions cannot - a profile has no way to withhold one Mach service while
-// granting the rest, or one port - so !mach_lookup(...), !net_connect(...)
-// and !process(...) are refused by [Compose] rather than accepted and
-// silently ignored.
+// granting the rest, or one port, or one class of signal target - so
+// !mach_lookup(...), !net_connect(...), !signal(...) and !process(...) are
+// refused by [Compose] rather than accepted and silently ignored.
 package policy

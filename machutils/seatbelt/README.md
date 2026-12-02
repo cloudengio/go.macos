@@ -570,13 +570,27 @@ type Profile struct {
 	// names for it.
 	Outbound []Endpoint
 
-	// Fork permits process-fork, Signal permits signalling, ProcessInfo
-	// permits reading process information, SysctlRead permits sysctl reads and
-	// POSIXShmRead permits reading POSIX shared memory. All five are needed to
-	// start a dynamically linked binary. None is restricted by target, so
-	// Signal and ProcessInfo apply to processes other than this one.
+	// Signal is the set of processes this profile permits signalling. See
+	// Signals: the zero value permits none of them, and signals to the process
+	// itself are permitted whatever it says.
+	Signal Signals
+
+	// Fork permits process-fork, ProcessInfo permits reading process
+	// information, SysctlRead permits sysctl reads and POSIXShmRead permits
+	// reading POSIX shared memory.
+	//
+	// Only SysctlRead was measured to be needed to start a binary, and only by
+	// the Go runtime, which cannot determine the system page size without it
+	// and dies before main. /bin/sh, /bin/echo and python3 start with all four
+	// denied.
+	//
+	// Fork is what gates child processes: with process-fork denied, fork and
+	// posix_spawn fail with EPERM, which is where os/exec fails. It does not
+	// gate new code entering this process - a confined process with Exec but
+	// not Fork was measured to replace itself with another image through
+	// execve - so a profile that is meant to prevent a command running another
+	// program has to deny both, and Exec is the one that can name paths.
 	Fork         bool
-	Signal       bool
 	ProcessInfo  bool
 	SysctlRead   bool
 	POSIXShmRead bool
@@ -609,8 +623,16 @@ resolve and validate what they are given.
 func Baseline() Profile
 ```
 Baseline returns a profile granting what a dynamically linked macOS binary
-was measured to need in order to start at all, and nothing else: no writes,
-no exec and no network.
+was measured to need in order to start, and the process capabilities a
+program is likely to want, and nothing else: no writes, no exec and no
+network.
+
+The capabilities are more than starting requires. Only SysctlRead is
+strictly needed, by Go binaries alone; the others are granted because
+denying one produces a command that dies during exec with no output and
+nothing to attribute it to. Fork is the one worth reconsidering: it is what
+lets the command spawn children, so a profile that is meant to prevent that
+clamps it off with a Bound.
 
 Its reads and Mach lookups are unrestricted, which is too broad for a
 profile that is relied upon. It is a starting point for one, not an example
@@ -637,6 +659,64 @@ SBPL renders the profile as a sandbox profile language policy, ready to be
 given to Apply or Exec. The output is deterministic, so that two profiles
 granting the same thing render identically and a profile can be compared,
 logged or recorded as the record of what a command was allowed to do.
+
+
+
+
+### Type Signals
+```go
+type Signals int
+```
+Signals is the set of processes a profile permits signalling, named by their
+relationship to the confined process, which is the only frame of reference a
+profile has.
+
+Signals to the process itself are permitted whatever this says, including
+by NoSignals. That is the kernel's behaviour rather than a choice made here:
+measured under (deny default) with no signal rule at all, a process can
+signal itself, which is why a Go program's runtime works under a profile
+that grants no signals. There is no way to withhold it.
+
+The values form a chain - none within group within all - so that a
+composition has a value to compose to: widening takes the larger and
+clamping the smaller, and neither can produce something that is not one of
+them. Seatbelt also filters by (target children), by (target same-sandbox)
+and by (signal-number N), all measured to be enforced, and none of them
+is modelled here: children and process groups cut across each other, so a
+set of them has no single value to compose to and no exact intersection.
+A policy needing one can render SBPL itself and pass it to Apply.
+
+(target self) is accepted by the profile compiler and grants nothing beyond
+what is already permitted. (target others) is also accepted and was measured
+to grant nothing at all, so neither is useful and neither is modelled.
+
+### Constants
+### NoSignals, GroupSignals, AllSignals
+```go
+const (
+	// NoSignals permits signalling nothing, which is the zero value. Signals to
+	// the process itself remain permitted; see Signals.
+	NoSignals Signals = iota
+	// GroupSignals permits signalling the processes in the confined process's
+	// own process group. Measured: a child in the same group is permitted, a
+	// child the process put in a new group of its own is not, and neither is a
+	// process outside the group. It renders (allow signal (target pgrp)).
+	GroupSignals
+	// AllSignals permits signalling any process, which renders an unfiltered
+	// (allow signal). Ordinary POSIX credential checks still apply underneath:
+	// signalling pid 1 was measured to stay denied even under this.
+	AllSignals
+)
+```
+
+
+
+### Methods
+
+```go
+func (s Signals) String() string
+```
+String returns the value as it appears in diagnostics.
 
 
 

@@ -23,6 +23,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 
@@ -37,6 +38,7 @@ var (
 	resolveFlag    = flag.String("resolve", "", "resolve this hostname")
 	applyAgainFlag = flag.String("apply-again", "", "apply a second profile from this file")
 	checkFlag      = flag.String("check", "", "check <operation>:<path>, with an empty path for an unfiltered check")
+	signalFlag     = flag.String("signal", "", "signal a process: self, group (a child in this process group), newgroup (a child in a group of its own) or outsider (the parent)")
 	execFlag       = flag.Bool("exec", false, "apply the profile and exec the remaining arguments")
 )
 
@@ -82,6 +84,8 @@ func operation() (func() error, error) {
 		return applyAgain, nil
 	case *checkFlag != "":
 		return check, nil
+	case *signalFlag != "":
+		return signal, nil
 	}
 	return nil, errors.New("no operation was requested")
 }
@@ -135,6 +139,44 @@ func applyAgain() error {
 		return err
 	}
 	return seatbelt.Apply(string(profile))
+}
+
+// signal sends a signal to a process chosen by its relationship to this one.
+// The relationships a profile can distinguish are what this is for, so each
+// target is constructed rather than named by pid: "group" starts a child in
+// this process group, and "outsider" uses the parent, which the test places
+// outside this process's group.
+func signal() error {
+	switch *signalFlag {
+	case "self":
+		return syscall.Kill(os.Getpid(), syscall.SIGCONT)
+	case "outsider":
+		return syscall.Kill(os.Getppid(), syscall.SIGCONT)
+	case "group", "newgroup":
+		child := exec.Command("/bin/sleep", "2")
+		if *signalFlag == "newgroup" {
+			// A descendant that is not in this process group, which is what
+			// tells a process-group filter apart from a descendant one.
+			child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		}
+		if err := child.Start(); err != nil {
+			return fmt.Errorf("starting a child in this process group: %w", err)
+		}
+		defer func() {
+			// Killing it may itself be denied by the profile under test, in
+			// which case there is nothing to wait for: waiting would block
+			// until the child exited on its own.
+			if err := child.Process.Kill(); err != nil {
+				_ = child.Process.Release()
+				return
+			}
+			_, _ = child.Process.Wait()
+		}()
+		// Signalling a process that has not finished starting is still a
+		// policy decision, so there is nothing to wait for here.
+		return syscall.Kill(child.Process.Pid, syscall.SIGCONT)
+	}
+	return fmt.Errorf("unknown signal target %q", *signalFlag)
 }
 
 func check() error {

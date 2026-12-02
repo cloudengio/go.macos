@@ -228,9 +228,13 @@ func (p *NetPermission) withhold(*seatbelt.Profile) error {
 //
 // CapFork is the one that decides whether a command can run another program at
 // all, so a configuration naming it is granting more than it may look like.
+//
+// Signalling is not among them. It is governed by the essential signal
+// function, which names the processes a command may signal rather than
+// granting the operation outright; see [SignalPermission]. Two ways to say the
+// same thing would differ the moment one of them gained a target.
 const (
 	CapFork         = "fork"
-	CapSignal       = "signal"
 	CapProcessInfo  = "process_info"
 	CapSysctlRead   = "sysctl_read"
 	CapPOSIXShmRead = "posix_shm_read"
@@ -241,7 +245,7 @@ const (
 // accepts.
 func Capabilities() []string {
 	return []string{
-		CapFork, CapSignal, CapProcessInfo, CapSysctlRead, CapPOSIXShmRead, CapStdio,
+		CapFork, CapProcessInfo, CapSysctlRead, CapPOSIXShmRead, CapStdio,
 	}
 }
 
@@ -271,8 +275,6 @@ func (p *ProcessPermission) grant(prof *seatbelt.Profile) {
 		switch c {
 		case CapFork:
 			prof.Fork = true
-		case CapSignal:
-			prof.Signal = true
 		case CapProcessInfo:
 			prof.ProcessInfo = true
 		case CapSysctlRead:
@@ -416,6 +418,7 @@ func Registry() *permissions.Registry {
 		permissions.Register(reg, f.Name, fileFactory(f))
 	}
 	permissions.Register(reg, permissions.FuncNetConnect, newNetConnect)
+	permissions.Register(reg, permissions.FuncSignal, newSignal)
 	permissions.Register(reg, "mach_lookup", newMach)
 	permissions.Register(reg, "process", newProcess)
 	return reg

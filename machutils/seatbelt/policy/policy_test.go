@@ -120,9 +120,9 @@ actions:
 	if sbpl != want {
 		t.Errorf("got\n%v\nwant\n%v", sbpl, want)
 	}
-	// Signal and ProcessInfo were not among the capabilities granted, so they
+	// Signals and ProcessInfo were not granted by this configuration, so they
 	// are absent rather than implied by the others.
-	if prof.Signal || prof.ProcessInfo || prof.POSIXShmRead {
+	if prof.Signal != seatbelt.NoSignals || prof.ProcessInfo || prof.POSIXShmRead {
 		t.Errorf("got %+v, want only the capabilities the configuration named", prof)
 	}
 }

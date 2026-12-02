@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"cloudeng.io/macos/machutils/seatbelt"
@@ -93,7 +94,7 @@ func inProcess() seatbelt.Profile {
 		Read:         seatbelt.Everything(),
 		MachLookup:   seatbelt.MachSet{All: true},
 		Fork:         true,
-		Signal:       true,
+		Signal:       seatbelt.AllSignals,
 		ProcessInfo:  true,
 		SysctlRead:   true,
 		POSIXShmRead: true,
@@ -444,7 +445,7 @@ func TestExecUnderScopedReads(t *testing.T) {
 		Exec:         allowFiles("/bin/sh", "/bin/bash"),
 		MachLookup:   seatbelt.MachSet{All: true},
 		Fork:         true,
-		Signal:       true,
+		Signal:       seatbelt.AllSignals,
 		ProcessInfo:  true,
 		SysctlRead:   true,
 		POSIXShmRead: true,
@@ -487,5 +488,77 @@ func TestValidation(t *testing.T) {
 	}
 	if _, err := seatbelt.Check(0, seatbelt.Operation("sysctl-read\x00"), ""); !errors.Is(err, seatbelt.ErrCheckFailed) {
 		t.Errorf("Check with NUL op: got %v, want %v", err, seatbelt.ErrCheckFailed)
+	}
+}
+
+// signalOutcome runs one signal attempt under the profile, with the helper in
+// a process group of its own so that its parent is outside that group and the
+// two can be told apart.
+func signalOutcome(t *testing.T, profile, target string) string {
+	t.Helper()
+	cmd := exec.Command(testBinary, "-profile", profile, "-signal", target)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("signalling %v: %v (stderr: %s)", target, err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String())
+}
+
+// TestSignalConfinement records what each value of Signals is measured to
+// permit, which is the whole reason the type has three values and not two.
+//
+// The first row is the one worth keeping: a profile granting no signals at all
+// still permits a process to signal itself, because the kernel does not gate
+// that, and no filter withholds it. It is why Signals documents self as
+// permitted throughout, and why the policy package maps both none and self to
+// no rule.
+func TestSignalConfinement(t *testing.T) {
+	for _, tc := range []struct {
+		signals               seatbelt.Signals
+		self, group, outsider string
+	}{
+		{seatbelt.NoSignals, "ok", "EPERM", "EPERM"},
+		{seatbelt.GroupSignals, "ok", "ok", "EPERM"},
+		{seatbelt.AllSignals, "ok", "ok", "ok"},
+	} {
+		t.Run(tc.signals.String(), func(t *testing.T) {
+			p := inProcess()
+			p.Signal = tc.signals
+			// The group case starts a child of its own in this process group.
+			p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sleep")}
+			profile := profileFile(t, p)
+
+			for _, target := range []struct{ name, want string }{
+				{"self", tc.self},
+				{"group", tc.group},
+				{"outsider", tc.outsider},
+			} {
+				if got := signalOutcome(t, profile, target.name); got != target.want {
+					t.Errorf("signalling %v under %v: got %v, want %v",
+						target.name, tc.signals, got, target.want)
+				}
+			}
+		})
+	}
+}
+
+// TestSignalGroupIsNotChildren records the distinction GroupSignals rests on:
+// (target pgrp) is a process-group filter and not a descendant filter, so a
+// child the confined process puts in a new process group of its own is outside
+// what it may signal. SBPL can express the descendant form as
+// (target children), which Signals deliberately does not model.
+func TestSignalGroupIsNotChildren(t *testing.T) {
+	p := inProcess()
+	p.Signal = seatbelt.GroupSignals
+	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sleep")}
+	profile := profileFile(t, p)
+
+	if got, want := signalOutcome(t, profile, "group"), "ok"; got != want {
+		t.Errorf("a child in the same process group: got %v, want %v", got, want)
+	}
+	if got, want := signalOutcome(t, profile, "newgroup"), "EPERM"; got != want {
+		t.Errorf("a child in a new process group: got %v, want %v", got, want)
 	}
 }

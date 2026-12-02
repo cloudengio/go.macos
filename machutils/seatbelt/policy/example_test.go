@@ -50,6 +50,7 @@ actions:
         - exec_file('/bin/sh', '/usr/bin/true')
         - write_fs('/private/tmp/project/out')
         - net_connect('127.0.0.1:${PROXY_PORT}')
+        - signal('process-group')
         - process('fork', 'stdio')
 `
 	ctx := context.Background()
@@ -114,7 +115,7 @@ actions:
 	// Output:
 	// action: go-test allowed: true
 	// env: [HOME=/private/tmp/home PATH=/usr/bin]
-	// granted: exec_file('/bin/sh', '/usr/bin/true') write_fs('/private/tmp/project/out') net_connect('127.0.0.1:9050') process('fork', 'stdio')
+	// granted: exec_file('/bin/sh', '/usr/bin/true') write_fs('/private/tmp/project/out') net_connect('127.0.0.1:9050') signal('process-group') process('fork', 'stdio')
 	// withheld: read_fs('/private/tmp/project/.secrets') read_file('/private/tmp/project/.env')
 	// (allow network-outbound (remote tcp "localhost:9050"))
 	// (deny file-read* file-map-executable (literal "/private/tmp/project/.env") (subpath "/private/tmp/project/.secrets"))

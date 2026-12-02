@@ -354,7 +354,7 @@ func TestComposeBounds(t *testing.T) {
 		MachLookup: seatbelt.MachSet{All: true},
 		Outbound:   seatbelt.Loopback(1024, 2048),
 		Fork:       true,
-		Signal:     true,
+		Signal:     seatbelt.AllSignals,
 	}
 	got := sbpl(t, compose(t, seatbelt.Composition{
 		Grants: []seatbelt.Profile{grant},
