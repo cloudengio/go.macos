@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package sandbox
+package seatbelt
 
 import (
 	"cmp"
@@ -12,10 +12,22 @@ import (
 )
 
 // MachSet is the set of Mach services a profile permits lookups of. Mach is
-// the way a confined process reaches the rest of the system, so this is the
-// field that decides whether a profile is containment or decoration: a process
-// that can reach LaunchServices can have a URL opened in a browser, and so can
-// send data out regardless of what the profile says about the network.
+// the way a confined process reaches the rest of the system, and a service
+// does work on its caller's behalf that the caller's own rules say nothing
+// about, so this is the field to be most careful with.
+//
+// It is not, by itself, a way out of a (deny default) profile. The route
+// usually cited - reach LaunchServices, have a URL opened in a browser, and so
+// send data out without touching a socket - needs the lsopen operation as
+// well, which such a profile does not grant and this package never emits.
+// Measured under Baseline, which permits every lookup, a check of lsopen comes
+// back denied while one of mach-lookup comes back allowed; and Apple's own
+// profiles grant (allow lsopen) separately from their mach-lookup lists, which
+// is what one would expect of an operation that is not implied by reaching the
+// service. What a broad grant is, then, is a wide and unmeasured surface,
+// where what holds is a check inside each service rather than anything in the
+// profile. That is reason enough to replace All with an explicit list in any
+// profile that is relied upon.
 type MachSet struct {
 	// All permits every lookup. It is what is needed to exec a dynamically
 	// linked binary today, see Baseline, and it should be replaced by an
@@ -66,6 +78,61 @@ func (m MachSet) Intersect(n MachSet) MachSet {
 	return MachSet{Names: intersectSorted(m.Names, n.Names)}
 }
 
+// Exclusions are paths withheld from what a profile otherwise grants. They
+// exist because the useful grant is almost always "this tree except a few
+// things in it": a home directory without its credentials, a repository
+// without its .git/hooks. Enumerating the rest of a tree instead is both
+// unreadable and wrong the moment a directory is added to it.
+//
+// An exclusion is not a grant of any kind and cannot widen a profile. It
+// narrows one, and only in the dimension it names: excluding a path from Read
+// says nothing about writing it.
+//
+// SBPL rules are last-match-wins, which is what makes this expressible at all:
+// Profile.SBPL emits every exclusion after every grant, so the exclusion
+// decides. It is also why these are a separate type rather than a negative
+// entry in a PathSet - the rules have to be ordered, and a set has no order.
+type Exclusions struct {
+	// Read, Write and Exec are withheld from the correspondingly named
+	// fields of a Profile.
+	Read  PathSet
+	Write PathSet
+	Exec  PathSet
+}
+
+// Normalize returns the exclusions with every path set normalized.
+func (e Exclusions) Normalize() (Exclusions, error) {
+	var err error
+	if e.Read, err = e.Read.Normalize(); err != nil {
+		return Exclusions{}, fmt.Errorf("read: %w", err)
+	}
+	if e.Write, err = e.Write.Normalize(); err != nil {
+		return Exclusions{}, fmt.Errorf("write: %w", err)
+	}
+	if e.Exec, err = e.Exec.Normalize(); err != nil {
+		return Exclusions{}, fmt.Errorf("exec: %w", err)
+	}
+	return e, nil
+}
+
+// Union returns the exclusions withholding everything either withholds. Both
+// must be normalized.
+//
+// It is the only way exclusions compose, in both Profile.Merge and
+// Profile.Intersect. An exclusion is a restriction rather than a grant, and
+// the alternative - keeping only what both inputs withheld, so that merging
+// could cancel one - loses a restriction silently in the commonest
+// composition there is: Baseline withholds nothing, so merging it with a
+// policy that withholds a credential directory would grant that directory
+// back. Restrictions therefore accumulate and nothing removes them.
+func (e Exclusions) Union(f Exclusions) Exclusions {
+	return Exclusions{
+		Read:  e.Read.Merge(f.Read),
+		Write: e.Write.Merge(f.Write),
+		Exec:  e.Exec.Merge(f.Exec),
+	}
+}
+
 // Profile is a seatbelt policy. Everything not granted by a field is denied:
 // the rendered profile denies by default, so the zero Profile permits nothing
 // at all and is not a profile any process can run under.
@@ -90,6 +157,11 @@ type Profile struct {
 	Read  PathSet
 	Write PathSet
 	Exec  PathSet
+
+	// Deny withholds paths from Read, Write and Exec. It can only narrow what
+	// they grant, never widen it, and a path it names need not be one they
+	// cover: an exclusion of something already denied is harmless.
+	Deny Exclusions
 
 	// MachLookup is the set of Mach services that may be looked up.
 	MachLookup MachSet
@@ -168,6 +240,9 @@ func (p Profile) Normalize() (Profile, error) {
 	if p.Exec, err = p.Exec.Normalize(); err != nil {
 		return Profile{}, fmt.Errorf("exec: %w", err)
 	}
+	if p.Deny, err = p.Deny.Normalize(); err != nil {
+		return Profile{}, fmt.Errorf("deny: %w", err)
+	}
 	if p.MachLookup, err = p.MachLookup.Normalize(); err != nil {
 		return Profile{}, err
 	}
@@ -187,6 +262,10 @@ func (p Profile) Normalize() (Profile, error) {
 // the direction - this widens, and the result is only as safe as the loosest
 // of its inputs, so an outer bound belongs in an Intersect afterwards rather
 // than in one of the inputs here.
+//
+// Exclusions do not widen with the grants. They accumulate: the result
+// withholds everything either input withholds, so merging cannot cancel a
+// restriction. See Exclusions.Union for why that is the only safe direction.
 func (p Profile) Merge(q Profile) (Profile, error) {
 	p, err := p.Normalize()
 	if err != nil {
@@ -199,6 +278,7 @@ func (p Profile) Merge(q Profile) (Profile, error) {
 		Read:         p.Read.Merge(q.Read),
 		Write:        p.Write.Merge(q.Write),
 		Exec:         p.Exec.Merge(q.Exec),
+		Deny:         p.Deny.Union(q.Deny),
 		MachLookup:   p.MachLookup.Merge(q.MachLookup),
 		LoopbackTCP:  mergeSorted(p.LoopbackTCP, q.LoopbackTCP),
 		Fork:         p.Fork || q.Fork,
@@ -219,6 +299,9 @@ func (p Profile) Merge(q Profile) (Profile, error) {
 // not do - a profile can only be applied once per process. The intersection is
 // computed here so that a single profile, already narrowed, is what the
 // process applies.
+//
+// Exclusions accumulate here as they do in Merge, so a bound can withhold a
+// path whatever the profile it is clamping had to say about it.
 func (p Profile) Intersect(q Profile) (Profile, error) {
 	p, err := p.Normalize()
 	if err != nil {
@@ -231,6 +314,7 @@ func (p Profile) Intersect(q Profile) (Profile, error) {
 		Read:         p.Read.Intersect(q.Read),
 		Write:        p.Write.Intersect(q.Write),
 		Exec:         p.Exec.Intersect(q.Exec),
+		Deny:         p.Deny.Union(q.Deny),
 		MachLookup:   p.MachLookup.Intersect(q.MachLookup),
 		LoopbackTCP:  intersectSorted(p.LoopbackTCP, q.LoopbackTCP),
 		Fork:         p.Fork && q.Fork,
@@ -284,6 +368,9 @@ func (p Profile) SBPL() (string, error) {
 	p.writeOperations(out)
 	p.writeFilesystem(out)
 	p.writeNetwork(out)
+	// Last, because SBPL is last-match-wins and an exclusion is only an
+	// exclusion if nothing after it says otherwise.
+	p.writeExclusions(out)
 	return out.String(), nil
 }
 
@@ -399,6 +486,25 @@ func (p Profile) ancestorFilters() string {
 		}
 	}
 	return strings.Join(rendered, " ")
+}
+
+// writeExclusions renders the rules that withhold paths from what the grants
+// above cover. The operations mirror those granted, so that an exclusion from
+// Read withholds mapping the file as executable too; without that a library
+// could still be loaded from a path excluded from reading.
+func (p Profile) writeExclusions(out *strings.Builder) {
+	for _, rule := range []struct {
+		paths PathSet
+		ops   string
+	}{
+		{p.Deny.Read, "file-read* file-map-executable"},
+		{p.Deny.Write, "file-write*"},
+		{p.Deny.Exec, "process-exec"},
+	} {
+		if len(rule.paths) > 0 {
+			fmt.Fprintf(out, "(deny %v %v)\n", rule.ops, rule.paths.denyFilters())
+		}
+	}
 }
 
 // writeNetwork renders the network rules. The loopback grants come last

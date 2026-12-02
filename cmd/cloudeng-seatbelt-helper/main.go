@@ -2,13 +2,13 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Command cloudeng-sandbox-helper runs one command under one seatbelt
+// Command cloudeng-seatbelt-helper runs one command under one seatbelt
 // profile. It reads the profile from file descriptor 3, applies it to itself,
 // and then becomes the command.
 //
 // Usage:
 //
-//	cloudeng-sandbox-helper /absolute/path/to/command [arguments...]   3</profile.sb
+//	cloudeng-seatbelt-helper /absolute/path/to/command [arguments...]   3</profile.sb
 //
 // It exists because a seatbelt profile can only be applied once per process
 // and cannot be changed afterwards, so a policy per command invocation means a
@@ -36,7 +36,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 )
 
 // profileFD is the descriptor the profile is read from. It is the first free
@@ -68,7 +68,7 @@ func main() {
 	}
 
 	argv := os.Args[1:]
-	if err := sandbox.Exec(string(sbpl), argv, os.Environ()); err != nil {
+	if err := seatbelt.Exec(string(sbpl), argv, os.Environ()); err != nil {
 		fail("%v: %v", argv[0], err)
 	}
 }

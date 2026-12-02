@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Command sandbox-test applies a seatbelt profile to itself and then attempts
+// Command seatbelt-test applies a seatbelt profile to itself and then attempts
 // one operation, reporting what the kernel made of it. It exists because a
 // profile cannot be applied twice, nor undone, so every case has to be
 // exercised in a process of its own: a test binary that applied one would
@@ -26,7 +26,7 @@ import (
 	"strings"
 	"syscall"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 )
 
 var (
@@ -51,13 +51,13 @@ func main() {
 	// and the operation flags do not apply.
 	if *execFlag {
 		argv := flag.Args()
-		if err := sandbox.Exec(string(profile), argv, os.Environ()); err != nil {
+		if err := seatbelt.Exec(string(profile), argv, os.Environ()); err != nil {
 			fail("exec %v: %v", argv, err)
 		}
 		return
 	}
 
-	if err := sandbox.Apply(string(profile)); err != nil {
+	if err := seatbelt.Apply(string(profile)); err != nil {
 		fail("applying the profile: %v", err)
 	}
 	op, err := operation()
@@ -134,12 +134,12 @@ func applyAgain() error {
 	if err != nil {
 		return err
 	}
-	return sandbox.Apply(string(profile))
+	return seatbelt.Apply(string(profile))
 }
 
 func check() error {
 	op, path, _ := strings.Cut(*checkFlag, ":")
-	allowed, err := sandbox.Check(0, sandbox.Operation(op), path)
+	allowed, err := seatbelt.Check(0, seatbelt.Operation(op), path)
 	if err != nil {
 		return err
 	}

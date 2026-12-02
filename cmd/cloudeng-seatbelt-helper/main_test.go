@@ -16,19 +16,19 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/os/executil"
 )
 
 var testBinary string
 
 func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "sandbox-helper-test")
+	tmpDir, err := os.MkdirTemp("", "seatbelt-helper-test")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "cloudeng-sandbox-helper"), ".")
+	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "cloudeng-seatbelt-helper"), ".")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build the helper: %v\n", err)
 		os.RemoveAll(tmpDir)
@@ -72,14 +72,14 @@ func TestHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	grants := sandbox.Profile{
+	grants := seatbelt.Profile{
 		// /bin/sh re-execs itself as /bin/bash, so both have to be permitted.
-		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
-		Write: sandbox.Subtree(allowed),
+		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
+		Write: seatbelt.Subtree(allowed),
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := sandbox.Baseline().Merge(grants)
+	p, err := seatbelt.Baseline().Merge(grants)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestHelper(t *testing.T) {
 // anything when it cannot confine it. Running the command unconfined because
 // the policy did not arrive is the one outcome that must not happen.
 func TestHelperRefusals(t *testing.T) {
-	valid, err := sandbox.Baseline().SBPL()
+	valid, err := seatbelt.Baseline().SBPL()
 	if err != nil {
 		t.Fatal(err)
 	}

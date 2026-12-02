@@ -4,7 +4,7 @@
 
 //go:build darwin && cgo
 
-package sandbox
+package seatbelt
 
 /*
 #cgo LDFLAGS: -lsandbox

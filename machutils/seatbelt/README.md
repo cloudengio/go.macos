@@ -1,10 +1,10 @@
-# Package [cloudeng.io/macos/machutils/sandbox](https://pkg.go.dev/cloudeng.io/macos/machutils/sandbox?tab=doc)
+# Package [cloudeng.io/macos/machutils/seatbelt](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc)
 
 ```go
-import cloudeng.io/macos/machutils/sandbox
+import cloudeng.io/macos/machutils/seatbelt
 ```
 
-Package sandbox applies macOS seatbelt policies, expressed as sandbox
+Package seatbelt applies macOS seatbelt policies, expressed as sandbox
 profile language (SBPL) profiles, to processes.
 
 Seatbelt is the TrustedBSD mandatory access control layer that the macOS

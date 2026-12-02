@@ -4,7 +4,7 @@
 
 //go:build darwin && cgo
 
-package sandbox_test
+package seatbelt_test
 
 import (
 	"bytes"
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/os/executil"
 )
 
@@ -29,12 +29,12 @@ import (
 var testBinary string
 
 func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "sandbox-test")
+	tmpDir, err := os.MkdirTemp("", "seatbelt-test")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "sandbox-test-bin"), "./testdata")
+	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "seatbelt-test-bin"), "./testdata")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build the test binary: %v\n", err)
 		os.RemoveAll(tmpDir)
@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 // profileFile renders p and writes it where the test binary can read it. The
 // profile is written to a file rather than passed as an argument so that it
 // does not appear in the process arguments of a confined process.
-func profileFile(t *testing.T, p sandbox.Profile) string {
+func profileFile(t *testing.T, p seatbelt.Profile) string {
 	t.Helper()
 	sbpl, err := p.SBPL()
 	if err != nil {
@@ -88,10 +88,10 @@ func outcome(t *testing.T, profile string, args ...string) string {
 // without disturbing what it is already doing. It is far more permissive than
 // a profile for a command would be, so that each test narrows only the one
 // dimension it is about; it is not a model to copy.
-func inProcess() sandbox.Profile {
-	return sandbox.Profile{
-		Read:         sandbox.Everything(),
-		MachLookup:   sandbox.MachSet{All: true},
+func inProcess() seatbelt.Profile {
+	return seatbelt.Profile{
+		Read:         seatbelt.Everything(),
+		MachLookup:   seatbelt.MachSet{All: true},
 		Fork:         true,
 		Signal:       true,
 		ProcessInfo:  true,
@@ -132,7 +132,7 @@ func TestWriteConfinement(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Write = sandbox.Subtree(allowed)
+	p.Write = seatbelt.Subtree(allowed)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -142,7 +142,7 @@ func TestWriteConfinement(t *testing.T) {
 	}{
 		{"inside the writable subtree", filepath.Join(allowed, "f"), "ok"},
 		{"in its parent", filepath.Join(dir, "f"), "EPERM"},
-		{"somewhere else entirely", filepath.Join(t.TempDir(), "sandbox-test-f"), "EPERM"},
+		{"somewhere else entirely", filepath.Join(t.TempDir(), "seatbelt-test-f"), "EPERM"},
 	} {
 		if got := outcome(t, profile, "-write", tc.path); got != tc.want {
 			t.Errorf("%v: writing %v: got %v, want %v", tc.name, tc.path, got, tc.want)
@@ -165,7 +165,7 @@ func TestReadConfinement(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Read = sandbox.Literal(readable)
+	p.Read = seatbelt.Literal(readable)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -178,6 +178,57 @@ func TestReadConfinement(t *testing.T) {
 	} {
 		if got := outcome(t, profile, "-read", tc.path); got != tc.want {
 			t.Errorf("reading %v: got %v, want %v", tc.path, got, tc.want)
+		}
+	}
+}
+
+// TestExclusions verifies that a path withheld from a grant is in fact
+// refused, and that the rest of the grant survives. This rests entirely on
+// SBPL rules being last-match-wins, which is asserted nowhere else: if a
+// release were to change it, every exclusion would silently become a grant,
+// so this is the test that would catch it.
+func TestExclusions(t *testing.T) {
+	dir := t.TempDir()
+	secrets := filepath.Join(dir, "secrets")
+	if err := os.Mkdir(secrets, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(dir, "readable"),
+		filepath.Join(dir, "credentials"),
+		filepath.Join(secrets, "key"),
+	} {
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p := inProcess()
+	p.Read = seatbelt.Subtree(dir)
+	p.Write = seatbelt.Subtree(dir)
+	p.Deny = seatbelt.Exclusions{
+		Read:  seatbelt.Literal(filepath.Join(dir, "credentials")).Merge(seatbelt.Subtree(secrets)),
+		Write: seatbelt.Subtree(secrets),
+	}
+	profile := profileFile(t, p)
+
+	for _, tc := range []struct {
+		name string
+		op   string
+		path string
+		want string
+	}{
+		{"a readable path in the granted tree", "-read", filepath.Join(dir, "readable"), "ok"},
+		{"a file withheld by a literal exclusion", "-read", filepath.Join(dir, "credentials"), "EPERM"},
+		{"a file withheld by a subtree exclusion", "-read", filepath.Join(secrets, "key"), "EPERM"},
+		{"a write in the granted tree", "-write", filepath.Join(dir, "new"), "ok"},
+		{"a write withheld by an exclusion", "-write", filepath.Join(secrets, "new"), "EPERM"},
+		// The exclusion names reads only, so the write is still granted. An
+		// exclusion narrows the dimension it names and no other.
+		{"a write to a path excluded only from reading", "-write", filepath.Join(dir, "credentials"), "ok"},
+	} {
+		if got := outcome(t, profile, tc.op, tc.path); got != tc.want {
+			t.Errorf("%v: %v %v: got %v, want %v", tc.name, tc.op, tc.path, got, tc.want)
 		}
 	}
 }
@@ -226,7 +277,7 @@ func TestNameResolutionDenied(t *testing.T) {
 func TestApplyIsOneShot(t *testing.T) {
 	first := profileFile(t, inProcess())
 	second := inProcess()
-	second.Write = sandbox.Subtree(t.TempDir())
+	second.Write = seatbelt.Subtree(t.TempDir())
 	if got, want := outcome(t, first, "-apply-again", profileFile(t, second)), "EPERM"; got != want {
 		t.Errorf("applying a second profile: got %v, want %v", got, want)
 	}
@@ -243,7 +294,7 @@ func TestCheck(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Read = sandbox.Subtree(dir)
+	p.Read = seatbelt.Subtree(dir)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -284,7 +335,7 @@ func TestCheckIsUnreliable(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Write = sandbox.Subtree(allowed)
+	p.Write = seatbelt.Subtree(allowed)
 	profile := profileFile(t, p)
 
 	if got, want := outcome(t, profile, "-write", outside), "EPERM"; got != want {
@@ -321,16 +372,16 @@ func TestExec(t *testing.T) {
 	script := fmt.Sprintf(`: > %v/w && echo wrote-inside; : > %v/w 2>/dev/null || echo blocked-outside`,
 		allowed, dir)
 
-	grants := sandbox.Profile{
+	grants := seatbelt.Profile{
 		// /bin/sh re-execs itself as /bin/bash, so a set naming only the
 		// command asked for is not enough. Nothing about the failure says so,
 		// which is what the subtest below records.
-		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
-		Write: sandbox.Subtree(allowed),
+		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
+		Write: seatbelt.Subtree(allowed),
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := sandbox.Baseline().Merge(grants)
+	p, err := seatbelt.Baseline().Merge(grants)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,8 +397,8 @@ func TestExec(t *testing.T) {
 	}
 
 	t.Run("without the shell's own re-exec permitted", func(t *testing.T) {
-		grants.Exec = sandbox.Literal("/bin/sh")
-		p, err := sandbox.Baseline().Merge(grants)
+		grants.Exec = seatbelt.Literal("/bin/sh")
+		p, err := seatbelt.Baseline().Merge(grants)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -379,15 +430,15 @@ func TestExecUnderScopedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := sandbox.Profile{
-		Read: sandbox.Subtree(
+	p := seatbelt.Profile{
+		Read: seatbelt.Subtree(
 			// What the loader and the shell need, and nothing else: no /etc,
 			// no home directory, no /Applications.
 			"/usr/lib", "/usr/share", "/System", "/bin", "/dev",
 			"/private/var/db", allowed),
-		Write:        sandbox.Subtree(allowed),
-		Exec:         sandbox.Literal("/bin/sh", "/bin/bash"),
-		MachLookup:   sandbox.MachSet{All: true},
+		Write:        seatbelt.Subtree(allowed),
+		Exec:         seatbelt.Literal("/bin/sh", "/bin/bash"),
+		MachLookup:   seatbelt.MachSet{All: true},
 		Fork:         true,
 		Signal:       true,
 		ProcessInfo:  true,
@@ -413,7 +464,7 @@ func TestExecUnderScopedReads(t *testing.T) {
 // process-exec denied there is no command line for it to run anything through,
 // and so nothing to pattern match.
 func TestExecDeniedEntirely(t *testing.T) {
-	p := sandbox.Baseline()
+	p := seatbelt.Baseline()
 	if _, stderr, err := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", "echo ran"); err == nil {
 		t.Errorf("the command ran under a profile granting no exec (stderr: %s)", stderr)
 	}
@@ -422,15 +473,15 @@ func TestExecDeniedEntirely(t *testing.T) {
 // TestValidation verifies preflight validation errors in Apply and Check before
 // reaching libsandbox.
 func TestValidation(t *testing.T) {
-	if err := sandbox.Apply("(version 1)\x00(deny default)"); !errors.Is(err, sandbox.ErrApplyFailed) {
-		t.Errorf("Apply with NUL byte: got %v, want %v", err, sandbox.ErrApplyFailed)
+	if err := seatbelt.Apply("(version 1)\x00(deny default)"); !errors.Is(err, seatbelt.ErrApplyFailed) {
+		t.Errorf("Apply with NUL byte: got %v, want %v", err, seatbelt.ErrApplyFailed)
 	}
 	for _, pid := range []int{-1, math.MaxInt32 + 1} {
-		if _, err := sandbox.Check(pid, sandbox.OpSysctlRead, ""); !errors.Is(err, sandbox.ErrCheckFailed) {
-			t.Errorf("Check with pid %v: got %v, want %v", pid, err, sandbox.ErrCheckFailed)
+		if _, err := seatbelt.Check(pid, seatbelt.OpSysctlRead, ""); !errors.Is(err, seatbelt.ErrCheckFailed) {
+			t.Errorf("Check with pid %v: got %v, want %v", pid, err, seatbelt.ErrCheckFailed)
 		}
 	}
-	if _, err := sandbox.Check(0, sandbox.Operation("sysctl-read\x00"), ""); !errors.Is(err, sandbox.ErrCheckFailed) {
-		t.Errorf("Check with NUL op: got %v, want %v", err, sandbox.ErrCheckFailed)
+	if _, err := seatbelt.Check(0, seatbelt.Operation("sysctl-read\x00"), ""); !errors.Is(err, seatbelt.ErrCheckFailed) {
+		t.Errorf("Check with NUL op: got %v, want %v", err, seatbelt.ErrCheckFailed)
 	}
 }

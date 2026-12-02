@@ -1,13 +1,13 @@
-# [cloudeng.io/macos/cmd/cloudeng-sandbox-helper](https://pkg.go.dev/cloudeng.io/macos/cmd/cloudeng-sandbox-helper?tab=doc)
+# [cloudeng.io/macos/cmd/cloudeng-seatbelt-helper](https://pkg.go.dev/cloudeng.io/macos/cmd/cloudeng-seatbelt-helper?tab=doc)
 
 
-Command `cloudeng-sandbox-helper` runs one command under one seatbelt profile.
+Command `cloudeng-seatbelt-helper` runs one command under one seatbelt profile.
 It reads the profile from file descriptor 3, applies it to itself, and then
 becomes the command.
 
 # Usage
 
-    `cloudeng-sandbox-helper` /absolute/path/to/command [arguments...]   3</profile.sb
+    `cloudeng-seatbelt-helper` /absolute/path/to/command [arguments...]   3</profile.sb
 
 It exists because a seatbelt profile can only be applied once per process
 and cannot be changed afterwards, so a policy per command invocation means

@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package sandbox
+package seatbelt
 
 // Operation names a seatbelt operation, as it is spelled in a profile, for use
 // with Check. The set below is not the whole of SBPL's vocabulary, just the

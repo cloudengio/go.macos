@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package sandbox_test
+package seatbelt_test
 
 import (
 	"errors"
@@ -12,11 +12,11 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 )
 
 // sbpl renders p, failing the test if it cannot be rendered.
-func sbpl(t *testing.T, p sandbox.Profile) string {
+func sbpl(t *testing.T, p seatbelt.Profile) string {
 	t.Helper()
 	out, err := p.SBPL()
 	if err != nil {
@@ -29,11 +29,11 @@ func sbpl(t *testing.T, p sandbox.Profile) string {
 // not what was meant is the failure mode of a profile: the kernel accepts it
 // and denies things nobody intended.
 func TestSBPL(t *testing.T) {
-	p := sandbox.Profile{
-		Read:        sandbox.Subtree("/usr/lib"),
-		Write:       sandbox.Subtree("/private/tmp/out"),
-		Exec:        sandbox.Literal("/bin/sh"),
-		MachLookup:  sandbox.MachSet{Names: []string{"com.apple.b", "com.apple.a", "com.apple.a"}},
+	p := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/usr/lib"),
+		Write:       seatbelt.Subtree("/private/tmp/out"),
+		Exec:        seatbelt.Literal("/bin/sh"),
+		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.b", "com.apple.a", "com.apple.a"}},
 		LoopbackTCP: []int{8080, 1024, 8080},
 		Fork:        true,
 		SysctlRead:  true,
@@ -58,10 +58,113 @@ func TestSBPL(t *testing.T) {
 	}
 }
 
+// TestSBPLExclusions verifies that exclusions render after every grant, which
+// is what makes them exclusions: SBPL is last-match-wins, so a rule emitted
+// before a grant would be overridden by it and withhold nothing.
+func TestSBPLExclusions(t *testing.T) {
+	p := seatbelt.Profile{
+		Read:  seatbelt.Subtree("/usr"),
+		Write: seatbelt.Subtree("/private/tmp"),
+		Exec:  seatbelt.Subtree("/usr/bin"),
+		Deny: seatbelt.Exclusions{
+			Read:  seatbelt.Subtree("/usr/lib/secret"),
+			Write: seatbelt.Literal("/private/tmp/keep"),
+			Exec:  seatbelt.Literal("/usr/bin/sudo"),
+		},
+		LoopbackTCP: []int{8080},
+	}
+	want := strings.Join([]string{
+		`(version 1)`,
+		`(deny default)`,
+		`(allow file-read-metadata (path-ancestors "/private/tmp") (path-ancestors "/usr/bin"))`,
+		`(allow file-read* file-map-executable (subpath "/usr"))`,
+		`(allow file-read* (literal "/"))`,
+		`(allow file-write* (subpath "/private/tmp"))`,
+		`(allow process-exec (subpath "/usr/bin"))`,
+		`(allow network-outbound (remote tcp "localhost:8080"))`,
+		`(deny file-read* file-map-executable (subpath "/usr/lib/secret"))`,
+		`(deny file-write* (literal "/private/tmp/keep"))`,
+		`(deny process-exec (literal "/usr/bin/sudo"))`,
+		"",
+	}, "\n")
+	if got := sbpl(t, p); got != want {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
+	}
+
+	t.Run("naming every spelling of the withheld path", func(t *testing.T) {
+		// A grant needs only the resolved path, but a denial that fails to
+		// match leaves the path granted and says nothing, so it names the
+		// spelling the caller used as well.
+		resolved, err := filepath.EvalSymlinks("/tmp")
+		if err != nil || resolved == "/tmp" {
+			t.Skip("/tmp is not a symbolic link on this platform")
+		}
+		got := sbpl(t, seatbelt.Profile{
+			Read: seatbelt.Subtree("/tmp"),
+			Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/tmp/secret")},
+		})
+		for _, want := range []string{
+			fmt.Sprintf(`(deny file-read* file-map-executable (subpath "%v/secret") (subpath "/tmp/secret"))`, resolved),
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("got\n%v\nwant it to contain %v", got, want)
+			}
+		}
+	})
+}
+
+// TestExclusionsCompose verifies that exclusions accumulate in both
+// directions, which is the one part of the model that is not symmetric with
+// the grants: merging widens what is granted but cannot cancel a restriction.
+//
+// The case that matters is the commonest composition there is. Baseline reads
+// the whole filesystem and withholds nothing, so an exclusion that merging
+// could cancel would be cancelled by every profile built on it, which is
+// every profile that execs a command.
+func TestExclusionsCompose(t *testing.T) {
+	a := seatbelt.Profile{
+		Read: seatbelt.Subtree("/usr"),
+		Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/usr/lib")},
+	}
+	b := seatbelt.Profile{
+		Read: seatbelt.Subtree("/usr"),
+		Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/usr/share")},
+	}
+	want := `(deny file-read* file-map-executable (subpath "/usr/lib") (subpath "/usr/share"))`
+
+	merged, err := a.Merge(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sbpl(t, merged); !strings.Contains(got, want) {
+		t.Errorf("merged: got\n%v\nwant it to contain %v", got, want)
+	}
+
+	bounded, err := a.Intersect(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sbpl(t, bounded); !strings.Contains(got, want) {
+		t.Errorf("intersected: got\n%v\nwant it to contain %v", got, want)
+	}
+
+	t.Run("merging with a profile that withholds nothing", func(t *testing.T) {
+		merged, err := seatbelt.Baseline().Merge(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := sbpl(t, merged)
+		if want := `(deny file-read* file-map-executable (subpath "/usr/lib"))`; !strings.Contains(got, want) {
+			t.Errorf("got\n%v\nwant it to contain %v. An exclusion that a merge "+
+				"with Baseline can cancel is an exclusion that never survives", got, want)
+		}
+	})
+}
+
 // TestSBPLDeniesByDefault verifies that the zero profile grants nothing, so
 // that a field left unset is a denial rather than an omission.
 func TestSBPLDeniesByDefault(t *testing.T) {
-	got := sbpl(t, sandbox.Profile{})
+	got := sbpl(t, seatbelt.Profile{})
 	if want := "(version 1)\n(deny default)\n"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -78,7 +181,7 @@ func TestSBPLResolvesPaths(t *testing.T) {
 	if err != nil {
 		t.Skipf("/tmp cannot be resolved on this platform: %v", err)
 	}
-	got := sbpl(t, sandbox.Profile{Read: sandbox.Subtree("/tmp/./x/..")})
+	got := sbpl(t, seatbelt.Profile{Read: seatbelt.Subtree("/tmp/./x/..")})
 	want := []string{
 		fmt.Sprintf("(subpath %q)", resolved),
 		fmt.Sprintf("(path-ancestors %q)", resolved),
@@ -102,20 +205,20 @@ func TestSBPLResolvesPaths(t *testing.T) {
 func TestInvalidProfiles(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		profile sandbox.Profile
+		profile seatbelt.Profile
 		want    error
 	}{
-		{"a relative path", sandbox.Profile{Read: sandbox.Subtree("usr/lib")}, sandbox.ErrPathNotAbsolute},
-		{"a quoted path", sandbox.Profile{Write: sandbox.Subtree(`/tmp/a"b`)}, sandbox.ErrPathNotRepresentable},
-		{"an escaped path", sandbox.Profile{Exec: sandbox.Literal(`/tmp/a\b`)}, sandbox.ErrPathNotRepresentable},
-		{"a path with carriage return", sandbox.Profile{Read: sandbox.Literal("/tmp/a\rb")}, sandbox.ErrPathNotRepresentable},
-		{"a path with NUL byte", sandbox.Profile{Read: sandbox.Literal("/tmp/a\x00b")}, sandbox.ErrPathNotRepresentable},
-		{"a port of zero", sandbox.Profile{LoopbackTCP: []int{0}}, sandbox.ErrInvalidPort},
-		{"a port out of range", sandbox.Profile{LoopbackTCP: []int{65536}}, sandbox.ErrInvalidPort},
-		{"a mach name with a space", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a b"}}}, sandbox.ErrInvalidMachName},
-		{"a mach name with a tab", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a\tb"}}}, sandbox.ErrInvalidMachName},
-		{"a mach name with a NUL byte", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{"a\x00b"}}}, sandbox.ErrInvalidMachName},
-		{"an empty mach name", sandbox.Profile{MachLookup: sandbox.MachSet{Names: []string{""}}}, sandbox.ErrInvalidMachName},
+		{"a relative path", seatbelt.Profile{Read: seatbelt.Subtree("usr/lib")}, seatbelt.ErrPathNotAbsolute},
+		{"a quoted path", seatbelt.Profile{Write: seatbelt.Subtree(`/tmp/a"b`)}, seatbelt.ErrPathNotRepresentable},
+		{"an escaped path", seatbelt.Profile{Exec: seatbelt.Literal(`/tmp/a\b`)}, seatbelt.ErrPathNotRepresentable},
+		{"a path with carriage return", seatbelt.Profile{Read: seatbelt.Literal("/tmp/a\rb")}, seatbelt.ErrPathNotRepresentable},
+		{"a path with NUL byte", seatbelt.Profile{Read: seatbelt.Literal("/tmp/a\x00b")}, seatbelt.ErrPathNotRepresentable},
+		{"a port of zero", seatbelt.Profile{LoopbackTCP: []int{0}}, seatbelt.ErrInvalidPort},
+		{"a port out of range", seatbelt.Profile{LoopbackTCP: []int{65536}}, seatbelt.ErrInvalidPort},
+		{"a mach name with a space", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a b"}}}, seatbelt.ErrInvalidMachName},
+		{"a mach name with a tab", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a\tb"}}}, seatbelt.ErrInvalidMachName},
+		{"a mach name with a NUL byte", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a\x00b"}}}, seatbelt.ErrInvalidMachName},
+		{"an empty mach name", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{""}}}, seatbelt.ErrInvalidMachName},
 	} {
 		_, err := tc.profile.SBPL()
 		if !errors.Is(err, tc.want) {
@@ -128,17 +231,17 @@ func TestInvalidProfiles(t *testing.T) {
 // input granted. It is how a profile is assembled from a baseline and what a
 // command needs.
 func TestMerge(t *testing.T) {
-	a := sandbox.Profile{
-		Read:        sandbox.Subtree("/usr/lib"),
-		Write:       sandbox.Subtree("/private/tmp/a"),
-		MachLookup:  sandbox.MachSet{Names: []string{"com.apple.a"}},
+	a := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/usr/lib"),
+		Write:       seatbelt.Subtree("/private/tmp/a"),
+		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.a"}},
 		LoopbackTCP: []int{1024},
 		Fork:        true,
 	}
-	b := sandbox.Profile{
-		Read:        sandbox.Subtree("/usr/share"),
-		Write:       sandbox.Subtree("/private/tmp/b"),
-		MachLookup:  sandbox.MachSet{Names: []string{"com.apple.b"}},
+	b := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/usr/share"),
+		Write:       seatbelt.Subtree("/private/tmp/b"),
+		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.b"}},
 		LoopbackTCP: []int{2048},
 		Stdio:       true,
 	}
@@ -166,8 +269,8 @@ func TestMerge(t *testing.T) {
 // keeps only the subtree, so that a merged profile does not accumulate rules
 // that say the same thing.
 func TestMergeSubsumes(t *testing.T) {
-	outer := sandbox.Profile{Read: sandbox.Subtree("/usr")}
-	inner := sandbox.Profile{Read: sandbox.Subtree("/usr/lib")}
+	outer := seatbelt.Profile{Read: seatbelt.Subtree("/usr")}
+	inner := seatbelt.Profile{Read: seatbelt.Subtree("/usr/lib")}
 	merged, err := outer.Merge(inner)
 	if err != nil {
 		t.Fatal(err)
@@ -185,21 +288,21 @@ func TestMergeSubsumes(t *testing.T) {
 // what makes it usable as an outer bound on whatever a per-command policy
 // asks for.
 func TestIntersect(t *testing.T) {
-	bound := sandbox.Profile{
-		Read:        sandbox.Subtree("/usr"),
-		Write:       sandbox.Subtree("/private/tmp/project"),
-		Exec:        sandbox.Literal("/bin/sh", "/bin/cat"),
-		MachLookup:  sandbox.MachSet{Names: []string{"com.apple.a", "com.apple.b"}},
+	bound := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/usr"),
+		Write:       seatbelt.Subtree("/private/tmp/project"),
+		Exec:        seatbelt.Literal("/bin/sh", "/bin/cat"),
+		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.a", "com.apple.b"}},
 		LoopbackTCP: []int{1024},
 		Fork:        true,
 		Stdio:       true,
 	}
-	policy := sandbox.Profile{
+	policy := seatbelt.Profile{
 		// Everything here is wider than the bound, or outside it entirely.
-		Read:        sandbox.Everything(),
-		Write:       sandbox.Subtree("/private/tmp"),
-		Exec:        sandbox.Literal("/bin/sh", "/bin/rm"),
-		MachLookup:  sandbox.MachSet{All: true},
+		Read:        seatbelt.Everything(),
+		Write:       seatbelt.Subtree("/private/tmp"),
+		Exec:        seatbelt.Literal("/bin/sh", "/bin/rm"),
+		MachLookup:  seatbelt.MachSet{All: true},
 		LoopbackTCP: []int{1024, 2048},
 		Fork:        true,
 		Signal:      true,
@@ -241,8 +344,8 @@ func TestIntersect(t *testing.T) {
 // TestIntersectDisjoint verifies that intersecting disjoint path sets grants
 // nothing, rather than falling back to either side.
 func TestIntersectDisjoint(t *testing.T) {
-	a := sandbox.Profile{Write: sandbox.Subtree("/private/tmp/a")}
-	b := sandbox.Profile{Write: sandbox.Subtree("/private/tmp/b")}
+	a := seatbelt.Profile{Write: seatbelt.Subtree("/private/tmp/a")}
+	b := seatbelt.Profile{Write: seatbelt.Subtree("/private/tmp/b")}
 	bounded, err := a.Intersect(b)
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +359,7 @@ func TestIntersectDisjoint(t *testing.T) {
 // identically, so that a rendered profile can be recorded as the statement of
 // what a command was allowed to do.
 func TestBaselineIsDeterministic(t *testing.T) {
-	first, second := sbpl(t, sandbox.Baseline()), sbpl(t, sandbox.Baseline())
+	first, second := sbpl(t, seatbelt.Baseline()), sbpl(t, seatbelt.Baseline())
 	if first != second {
 		t.Errorf("got\n%v\nand\n%v", first, second)
 	}
@@ -288,8 +391,8 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 	}
 
 	// Subsumed symlinked subpath keeps its unresolved ancestor filter.
-	p := sandbox.Profile{
-		Write: sandbox.Subtree(realDir, filepath.Join(linkA, "sub")),
+	p := seatbelt.Profile{
+		Write: seatbelt.Subtree(realDir, filepath.Join(linkA, "sub")),
 	}
 	got := sbpl(t, p)
 	if want := fmt.Sprintf("(path-ancestors %q)", filepath.Join(linkA, "sub")); !strings.Contains(got, want) {
@@ -298,8 +401,8 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 
 	// Duplicate resolved paths reached via two symlinks preserve both in a
 	// deterministic order regardless of input ordering.
-	ab := sbpl(t, sandbox.Profile{Read: sandbox.Literal(filepath.Join(linkA, "sub"), filepath.Join(linkB, "sub"))})
-	ba := sbpl(t, sandbox.Profile{Read: sandbox.Literal(filepath.Join(linkB, "sub"), filepath.Join(linkA, "sub"))})
+	ab := sbpl(t, seatbelt.Profile{Read: seatbelt.Literal(filepath.Join(linkA, "sub"), filepath.Join(linkB, "sub"))})
+	ba := sbpl(t, seatbelt.Profile{Read: seatbelt.Literal(filepath.Join(linkB, "sub"), filepath.Join(linkA, "sub"))})
 	if ab != ba {
 		t.Errorf("order changed SBPL:\n%v\nvs\n%v", ab, ba)
 	}
@@ -311,8 +414,8 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 
 	// Intersecting an already-resolved path with a symlinked spelling keeps the
 	// symlink traversal grant.
-	resolvedOnly := sandbox.Profile{Write: sandbox.Subtree(realDir)}
-	viaLink := sandbox.Profile{Write: sandbox.Subtree(linkA)}
+	resolvedOnly := seatbelt.Profile{Write: seatbelt.Subtree(realDir)}
+	viaLink := seatbelt.Profile{Write: seatbelt.Subtree(linkA)}
 	bounded, err := resolvedOnly.Intersect(viaLink)
 	if err != nil {
 		t.Fatal(err)
@@ -334,16 +437,16 @@ func TestSymlinkTargetValidation(t *testing.T) {
 	if err := os.Symlink(badTarget, link); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (sandbox.Profile{Read: sandbox.Literal(link)}).SBPL()
-	if !errors.Is(err, sandbox.ErrPathNotRepresentable) {
-		t.Errorf("got %v, want %v", err, sandbox.ErrPathNotRepresentable)
+	_, err := (seatbelt.Profile{Read: seatbelt.Literal(link)}).SBPL()
+	if !errors.Is(err, seatbelt.ErrPathNotRepresentable) {
+		t.Errorf("got %v, want %v", err, seatbelt.ErrPathNotRepresentable)
 	}
 }
 
 // TestStdioAncestors verifies that enabling Stdio emits path-ancestors for
 // stdio devices even when Read does not cover /dev.
 func TestStdioAncestors(t *testing.T) {
-	got := sbpl(t, sandbox.Profile{Stdio: true})
+	got := sbpl(t, seatbelt.Profile{Stdio: true})
 	if want := `(path-ancestors "/dev/null")`; !strings.Contains(got, want) {
 		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}

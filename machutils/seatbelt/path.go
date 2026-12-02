@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-package sandbox
+package seatbelt
 
 import (
 	"errors"
@@ -258,9 +258,50 @@ func (s PathSet) Intersect(t PathSet) PathSet {
 	return common.reduce()
 }
 
+// Covers reports whether s matches path. The path is resolved first, as a rule
+// in a profile is, so that the answer is about the file rather than about the
+// spelling.
+//
+// It answers what a set would permit, which is not the same question as what
+// the kernel will permit under a rendered profile: a profile grants and
+// withholds in several dimensions and the rules interact. Use it to explain a
+// policy, not to predict an outcome - Check, and ultimately attempting the
+// operation, do that.
+func (s PathSet) Covers(path string) (bool, error) {
+	resolved, err := resolve(path)
+	if err != nil {
+		return false, err
+	}
+	target := Path{Path: resolved}
+	for _, p := range s {
+		if p.covers(target) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // filters renders the set as a sequence of SBPL filter expressions. Paths have
 // been validated by resolve, so quoting them cannot escape the string.
 func (s PathSet) filters() string {
+	return s.render(false)
+}
+
+// denyFilters renders the set for a rule that withholds access rather than
+// granting it, naming every spelling of each path rather than only the
+// resolved one.
+//
+// A grant needs only the resolved path, because that is what the rule has to
+// name to match at all, and the links leading to it are made traversable by
+// separate rules. A denial is the other way round: one that fails to match
+// leaves a path granted, and nothing reports that it did not match. Naming a
+// spelling that turns out to be redundant withholds nothing extra, so the
+// cheap error is preferred to the invisible one.
+func (s PathSet) denyFilters() string {
+	return s.render(true)
+}
+
+func (s PathSet) render(allSpellings bool) string {
 	rendered := make([]string, 0, len(s))
 	for _, p := range s {
 		kind := "literal"
@@ -268,6 +309,12 @@ func (s PathSet) filters() string {
 			kind = "subpath"
 		}
 		rendered = append(rendered, fmt.Sprintf("(%v %q)", kind, p.Path))
+		if !allSpellings {
+			continue
+		}
+		for _, given := range p.given {
+			rendered = append(rendered, fmt.Sprintf("(%v %q)", kind, given))
+		}
 	}
 	return strings.Join(rendered, " ")
 }

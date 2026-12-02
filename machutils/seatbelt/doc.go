@@ -2,7 +2,7 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Package sandbox applies macOS seatbelt policies, expressed as sandbox
+// Package seatbelt applies macOS seatbelt policies, expressed as sandbox
 // profile language (SBPL) profiles, to processes.
 //
 // Seatbelt is the TrustedBSD mandatory access control layer that the macOS App
@@ -48,4 +48,4 @@
 // out through a browser without the confined process touching a socket. A
 // profile that matters should name the Mach services it allows rather than
 // setting [MachSet.All].
-package sandbox
+package seatbelt

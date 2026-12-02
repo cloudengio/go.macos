@@ -4,7 +4,7 @@
 
 //go:build darwin && !cgo
 
-package sandbox
+package seatbelt
 
 // Apply returns an error when cgo is disabled.
 func Apply(_ string) error {

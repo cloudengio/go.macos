@@ -4,7 +4,7 @@
 
 //go:build darwin
 
-package sandbox_test
+package seatbelt_test
 
 import (
 	"fmt"
@@ -12,7 +12,7 @@ import (
 	"os"
 	"os/exec"
 
-	"cloudeng.io/macos/machutils/sandbox"
+	"cloudeng.io/macos/machutils/seatbelt"
 )
 
 // Example composes a policy for one invocation of one command: it may read the
@@ -29,16 +29,16 @@ import (
 func Example() {
 	// What this invocation is allowed to do, as the caller asking for it sees
 	// it. Nothing here is trusted to be reasonable.
-	grants := sandbox.Profile{
-		Read:        sandbox.Subtree("/private/tmp/project"),
-		Write:       sandbox.Subtree("/private/tmp/project/out"),
-		Exec:        sandbox.Literal("/usr/bin/true"),
+	grants := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/private/tmp/project"),
+		Write:       seatbelt.Subtree("/private/tmp/project/out"),
+		Exec:        seatbelt.Literal("/usr/bin/true"),
 		LoopbackTCP: []int{8080},
 	}
 
 	// Baseline grants what a dynamically linked binary needs in order to start
 	// at all, and no writes, no exec and no network.
-	profile, err := sandbox.Baseline().Merge(grants)
+	profile, err := seatbelt.Baseline().Merge(grants)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -46,10 +46,10 @@ func Example() {
 	// The outer bound: the most any invocation may be granted, whatever it
 	// asked for. Baseline reads the whole filesystem, so without this the
 	// merge above would too.
-	bound := sandbox.Baseline()
-	bound.Read = sandbox.Subtree("/usr", "/bin", "/System", "/private/tmp/project")
-	bound.Write = sandbox.Subtree("/private/tmp/project")
-	bound.Exec = sandbox.Subtree("/usr/bin")
+	bound := seatbelt.Baseline()
+	bound.Read = seatbelt.Subtree("/usr", "/bin", "/System", "/private/tmp/project")
+	bound.Write = seatbelt.Subtree("/private/tmp/project")
+	bound.Exec = seatbelt.Subtree("/usr/bin")
 	bound.LoopbackTCP = []int{8080}
 
 	profile, err = profile.Intersect(bound)
@@ -86,14 +86,14 @@ func Example() {
 // matters: the result is only as narrow as the loosest of its inputs, so a
 // limit does not belong in either of them.
 func ExampleProfile_Merge() {
-	base := sandbox.Profile{
-		Exec:        sandbox.Literal("/bin/sh"),
+	base := seatbelt.Profile{
+		Exec:        seatbelt.Literal("/bin/sh"),
 		LoopbackTCP: []int{8080},
 	}
 	// /bin/sh re-execs itself as /bin/bash, so a profile naming only the
 	// command asked for aborts it during exec with nothing to say why.
-	more := sandbox.Profile{
-		Exec:        sandbox.Literal("/bin/bash"),
+	more := seatbelt.Profile{
+		Exec:        seatbelt.Literal("/bin/bash"),
 		LoopbackTCP: []int{9090},
 	}
 
@@ -121,15 +121,15 @@ func ExampleProfile_Merge() {
 // process and cannot be narrowed afterwards, so the intersection is computed
 // here and a single, already narrow profile is what the process applies.
 func ExampleProfile_Intersect() {
-	requested := sandbox.Profile{
-		Read:        sandbox.Everything(),
-		Write:       sandbox.Subtree("/private/tmp"),
+	requested := seatbelt.Profile{
+		Read:        seatbelt.Everything(),
+		Write:       seatbelt.Subtree("/private/tmp"),
 		LoopbackTCP: []int{8080, 9090},
 		Fork:        true,
 	}
-	bound := sandbox.Profile{
-		Read:        sandbox.Subtree("/usr/lib"),
-		Write:       sandbox.Subtree("/private/tmp/project/out"),
+	bound := seatbelt.Profile{
+		Read:        seatbelt.Subtree("/usr/lib"),
+		Write:       seatbelt.Subtree("/private/tmp/project/out"),
 		LoopbackTCP: []int{8080},
 	}
 
@@ -160,12 +160,12 @@ func ExampleProfile_Intersect() {
 // subtree intersected with something inside it yields the inside, and two
 // paths with nothing in common yield nothing at all rather than either of them.
 func ExamplePathSet_Intersect() {
-	outer, err := sandbox.Subtree("/usr", "/private/tmp").Normalize()
+	outer, err := seatbelt.Subtree("/usr", "/private/tmp").Normalize()
 	if err != nil {
 		log.Fatal(err)
 	}
-	inner, err := sandbox.Subtree("/usr/lib").Merge(
-		sandbox.Literal("/private/etc/hosts")).Normalize()
+	inner, err := seatbelt.Subtree("/usr/lib").Merge(
+		seatbelt.Literal("/private/etc/hosts")).Normalize()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func ExamplePathSet_Intersect() {
 // fails with EPERM. Profile.SBPL also emits the grants needed to traverse the
 // link, which no rule about the file itself covers.
 func ExampleSubtree() {
-	set, err := sandbox.Subtree("/tmp/project").Normalize()
+	set, err := seatbelt.Subtree("/tmp/project").Normalize()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -207,11 +207,11 @@ func ExampleSubtree() {
 // A profile a running process applies to itself can be far tighter than one it
 // can exec under, since nothing has to satisfy a dynamic loader afterwards.
 func ExampleApply() {
-	profile := sandbox.Profile{
+	profile := seatbelt.Profile{
 		// Nothing may be written, nothing executed and nothing reached over
 		// the network: everything a Profile does not grant is denied.
-		Read:       sandbox.Subtree("/usr/lib", "/private/etc"),
-		MachLookup: sandbox.MachSet{Names: []string{"com.apple.system.notification_center"}},
+		Read:       seatbelt.Subtree("/usr/lib", "/private/etc"),
+		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.system.notification_center"}},
 		SysctlRead: true,
 		Stdio:      true,
 	}
@@ -219,7 +219,7 @@ func ExampleApply() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := sandbox.Apply(sbpl); err != nil {
+	if err := seatbelt.Apply(sbpl); err != nil {
 		log.Fatal(err)
 	}
 	// From here on this process, and anything it goes on to exec, can do no
@@ -235,11 +235,11 @@ func ExampleApply() {
 // This is what a helper binary does, not what a long-lived process does. A
 // caller that wants to run several commands under different policies needs a
 // fresh process for each, since the first profile applied is the only one that
-// process will ever have. See cmd/cloudeng-sandbox-helper and Example_broker.
+// process will ever have. See cmd/cloudeng-seatbelt-helper and Example_broker.
 func ExampleExec() {
-	profile, err := sandbox.Baseline().Merge(sandbox.Profile{
-		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
-		Write: sandbox.Subtree("/private/tmp/project/out"),
+	profile, err := seatbelt.Baseline().Merge(seatbelt.Profile{
+		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
+		Write: seatbelt.Subtree("/private/tmp/project/out"),
 		Fork:  true,
 		Stdio: true,
 	})
@@ -252,7 +252,7 @@ func ExampleExec() {
 	}
 	argv := []string{"/bin/sh", "-c", ": > /private/tmp/project/out/w"}
 	// Exec does not return on success: this process is the command now.
-	log.Fatal(sandbox.Exec(sbpl, argv, os.Environ()))
+	log.Fatal(seatbelt.Exec(sbpl, argv, os.Environ()))
 }
 
 // Example_broker shows the caller's side of the same thing, which is where the
@@ -268,9 +268,9 @@ func ExampleExec() {
 // that there is no file to be swapped between being written and being read, and
 // no copy of the policy in the confined process's own arguments.
 func Example_broker() {
-	profile, err := sandbox.Baseline().Merge(sandbox.Profile{
-		Exec:  sandbox.Literal("/bin/sh", "/bin/bash"),
-		Write: sandbox.Subtree("/private/tmp/project/out"),
+	profile, err := seatbelt.Baseline().Merge(seatbelt.Profile{
+		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
+		Write: seatbelt.Subtree("/private/tmp/project/out"),
 		Fork:  true,
 		Stdio: true,
 	})
@@ -289,7 +289,7 @@ func Example_broker() {
 
 	// The helper reads the profile from the first descriptor after the
 	// standard three, which is what ExtraFiles assigns.
-	cmd := exec.Command("cloudeng-sandbox-helper", //nolint:gosec // the command is a literal
+	cmd := exec.Command("cloudeng-seatbelt-helper", //nolint:gosec // the command is a literal
 		"/bin/sh", "-c", ": > /private/tmp/project/out/w")
 	cmd.ExtraFiles = []*os.File{read}
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
