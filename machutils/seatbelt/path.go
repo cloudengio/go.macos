@@ -52,13 +52,6 @@ func Literal(paths ...string) PathSet {
 	return set
 }
 
-// Everything returns a PathSet matching the whole filesystem. It is useful as
-// the permissive side of an intersection, and as a starting point to be
-// narrowed; it is not a reasonable grant in a profile that is relied upon.
-func Everything() PathSet {
-	return Subtree("/")
-}
-
 // covers reports whether p matches everything that q matches. A subtree covers
 // itself and anything beneath it; a literal covers only itself.
 func (p Path) covers(q Path) bool {
@@ -71,25 +64,6 @@ func (p Path) covers(q Path) bool {
 	return strings.HasPrefix(q.Path, strings.TrimSuffix(p.Path, "/")+"/")
 }
 
-// resolve returns path cleaned and with every symbolic link in it resolved.
-//
-// Resolving is not a tidiness measure. Seatbelt matches the resolved path, and
-// on macOS /tmp, /var and /etc are all links into /private, so a rule naming
-// /tmp/x matches nothing at all - not even an access through /tmp/x. That is
-// among the easiest ways to write a profile that appears to grant something
-// and does not: the rule is accepted, and every access it was meant to permit
-// fails with EPERM.
-//
-// Resolving the rule is only half of it, because the path a process uses is
-// matched as the process spells it. Reaching /private/tmp/x through /tmp/x
-// also requires traversing the link at /tmp, which is a metadata read on the
-// link itself and not covered by any rule about the file. Both halves are
-// emitted by Profile.ancestorFilters, which is why the original spelling is
-// kept alongside the resolved one.
-//
-// Paths that do not exist yet are expected - an output file is the common case
-// for a write rule - so resolution falls back to the deepest ancestor that
-// does exist and re-joins the remainder to it.
 // hasInvalidSBPLChars reports whether s contains characters that cannot be
 // represented safely in an SBPL quoted string (control characters, quotes,
 // backslashes, and spaces when allowSpace is false).
@@ -133,11 +107,30 @@ func resolve(path string) (string, error) {
 	}
 }
 
-// Normalize returns the set with every path resolved, entries that are already
-// covered by another entry removed, and the remainder in a deterministic
-// order. Sets must be normalized before they are compared, merged or
-// intersected, so that two sets naming the same paths by different routes
-// behave alike. Profile.Normalize does this for a whole profile.
+// Normalize returns the set with every path resolved, every path that another
+// entry already covers removed, and the remainder in a deterministic order. It
+// reports an error for a path that is relative or cannot be written into a
+// profile.
+//
+// Resolving is not a tidiness measure. Seatbelt matches the resolved path, and
+// on macOS /tmp, /var and /etc are all links into /private, so a rule naming
+// /tmp/x matches nothing at all - not even an access through /tmp/x. That is
+// among the easiest ways to write a profile that appears to grant something
+// and does not: the rule is accepted, and every access it was meant to permit
+// fails with EPERM.
+//
+// Resolving the rule is only half of it, because the path a process uses is
+// matched as the process spells it. Reaching /private/tmp/x through /tmp/x
+// also requires traversing the link at /tmp, which is a metadata read on the
+// link itself and not covered by any rule about the file. Both halves are
+// emitted by Profile.SBPL, which is why the original spelling is kept
+// alongside the resolved one.
+//
+// Profile.SBPL and Composition.Profile normalize what they are given, so a
+// profile never needs this. It is exported for a caller that holds a set
+// apart from a profile - one compiling a configuration, say - and wants a bad
+// path reported where it was written, and the set it keeps thereafter to be
+// the resolved one, since that is what Covers answers about.
 func (s PathSet) Normalize() (PathSet, error) {
 	resolved := make(PathSet, 0, len(s))
 	for _, p := range s {
@@ -224,22 +217,22 @@ func (s PathSet) reduce() PathSet {
 	return kept
 }
 
-// Merge returns the entries matched by either set, which is to say a set that
+// merge returns the entries matched by either set, which is to say a set that
 // grants at least as much as each of them. Both sets must be normalized.
-func (s PathSet) Merge(t PathSet) PathSet {
+func (s PathSet) merge(t PathSet) PathSet {
 	merged := make(PathSet, 0, len(s)+len(t))
 	merged = append(merged, s...)
 	merged = append(merged, t...)
 	return merged.reduce()
 }
 
-// Intersect returns the entries matched by both sets, which is to say a set
+// intersect returns the entries matched by both sets, which is to say a set
 // that grants no more than either of them. Both sets must be normalized.
 //
 // Where one entry covers the other, the narrower of the two survives: a
 // subtree intersected with a path inside it yields the inner path, and
 // disjoint entries yield nothing.
-func (s PathSet) Intersect(t PathSet) PathSet {
+func (s PathSet) intersect(t PathSet) PathSet {
 	common := make(PathSet, 0, min(len(s), len(t)))
 	for _, p := range s {
 		for _, q := range t {

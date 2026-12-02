@@ -7,9 +7,76 @@ package seatbelt
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 )
+
+// Access is one dimension of filesystem access: the paths it grants, and the
+// paths withheld from that grant.
+//
+// The two are not symmetrical and the asymmetry is the point. Allow is a grant
+// and composes like one: widening a profile adds grants, clamping it to a
+// bound keeps only what both permit. Deny is a restriction and composes only
+// one way - restrictions accumulate, and neither widening nor clamping can
+// remove one. See Composition.
+//
+// Withholding exists because the useful grant is almost always "this tree
+// except a few things in it": a home directory without its credentials, a
+// repository without its .git/hooks. Enumerating the rest of a tree instead is
+// both unreadable and wrong the moment a directory is added to it. Deny
+// narrows only the dimension it belongs to: a path withheld from Read is still
+// writable unless Write withholds it too.
+//
+// SBPL rules are last-match-wins, which is what makes withholding expressible
+// at all: Profile.SBPL emits every Deny after every Allow, so the Deny
+// decides. It is also why Deny is a second set rather than a negative entry in
+// the first - the rules have to be ordered, and a set has no order.
+type Access struct {
+	// Allow is the paths this dimension grants.
+	Allow PathSet
+	// Deny is the paths withheld from Allow. A path it names need not be one
+	// Allow covers: withholding something already denied is harmless.
+	Deny PathSet
+}
+
+// Everything returns access to the whole filesystem, withholding nothing. It
+// is useful as the permissive side of a clamp, and as a starting point to be
+// narrowed; it is not a reasonable grant in a profile that is relied upon.
+func Everything() Access {
+	return Access{Allow: Subtree("/")}
+}
+
+// normalize returns the access with both path sets normalized.
+func (a Access) normalize() (Access, error) {
+	var err error
+	if a.Allow, err = a.Allow.Normalize(); err != nil {
+		return Access{}, fmt.Errorf("allow: %w", err)
+	}
+	if a.Deny, err = a.Deny.Normalize(); err != nil {
+		return Access{}, fmt.Errorf("deny: %w", err)
+	}
+	return a, nil
+}
+
+// widen returns access granting everything either grants and withholding
+// everything either withholds. Both must be normalized.
+func (a Access) widen(b Access) Access {
+	return Access{Allow: a.Allow.merge(b.Allow), Deny: a.Deny.merge(b.Deny)}
+}
+
+// clamp returns access granting only what both grant, and withholding
+// everything either withholds. Both must be normalized.
+//
+// The grants narrow and the restrictions still accumulate. Keeping only the
+// restrictions both inputs named - the symmetrical-looking alternative - would
+// lose one silently in the commonest composition there is: a bound withholds
+// nothing in particular, so clamping with it would hand back every path the
+// profile had withheld.
+func (a Access) clamp(b Access) Access {
+	return Access{Allow: a.Allow.intersect(b.Allow), Deny: a.Deny.merge(b.Deny)}
+}
 
 // MachSet is the set of Mach services a profile permits lookups of. Mach is
 // the way a confined process reaches the rest of the system, and a service
@@ -32,41 +99,55 @@ type MachSet struct {
 	// All permits every lookup. It is what is needed to exec a dynamically
 	// linked binary today, see Baseline, and it should be replaced by an
 	// explicit list in any profile that is relied upon.
+	//
+	// Names are ignored when it is set, and a set with All is the permissive
+	// side of a clamp: clamping with it narrows nothing.
 	All bool
 	// Names are the global names that may be looked up, e.g.
 	// com.apple.system.notification_center.
 	Names []string
 }
 
-// Normalize returns the set with its names sorted and deduplicated, and
+// Validate reports whether every name in the set can be written into a
+// profile. It is for a caller holding a set it did not build, such as one
+// compiling a configuration, that wants the error where the name was given
+// rather than when a profile is rendered.
+func (m MachSet) Validate() error {
+	for _, name := range m.Names {
+		if name == "" || hasInvalidSBPLChars(name, false) {
+			return fmt.Errorf("%w: %q", ErrInvalidMachName, name)
+		}
+	}
+	return nil
+}
+
+// normalize returns the set with its names sorted and deduplicated, and
 // reports an error for any name that cannot be written into a profile. Names
 // are dropped when All is set, since they add nothing.
-func (m MachSet) Normalize() (MachSet, error) {
+func (m MachSet) normalize() (MachSet, error) {
 	if m.All {
 		return MachSet{All: true}, nil
 	}
-	for _, name := range m.Names {
-		if name == "" || hasInvalidSBPLChars(name, false) {
-			return MachSet{}, fmt.Errorf("%w: %q", ErrInvalidMachName, name)
-		}
+	if err := m.Validate(); err != nil {
+		return MachSet{}, err
 	}
 	names := slices.Clone(m.Names)
 	slices.Sort(names)
 	return MachSet{Names: slices.Compact(names)}, nil
 }
 
-// Merge returns a set permitting every lookup either set permits. Both sets
+// merge returns a set permitting every lookup either set permits. Both sets
 // must be normalized.
-func (m MachSet) Merge(n MachSet) MachSet {
+func (m MachSet) merge(n MachSet) MachSet {
 	if m.All || n.All {
 		return MachSet{All: true}
 	}
 	return MachSet{Names: mergeSorted(m.Names, n.Names)}
 }
 
-// Intersect returns a set permitting only the lookups both sets permit. Both
+// intersect returns a set permitting only the lookups both sets permit. Both
 // sets must be normalized.
-func (m MachSet) Intersect(n MachSet) MachSet {
+func (m MachSet) intersect(n MachSet) MachSet {
 	switch {
 	case m.All && n.All:
 		return MachSet{All: true}
@@ -78,59 +159,70 @@ func (m MachSet) Intersect(n MachSet) MachSet {
 	return MachSet{Names: intersectSorted(m.Names, n.Names)}
 }
 
-// Exclusions are paths withheld from what a profile otherwise grants. They
-// exist because the useful grant is almost always "this tree except a few
-// things in it": a home directory without its credentials, a repository
-// without its .git/hooks. Enumerating the rest of a tree instead is both
-// unreadable and wrong the moment a directory is added to it.
+// LocalhostHost is the only host an Endpoint can name today. See Endpoint.
+const LocalhostHost = "localhost"
+
+// Endpoint is a destination outbound connections may be made to.
 //
-// An exclusion is not a grant of any kind and cannot widen a profile. It
-// narrows one, and only in the dimension it names: excluding a path from Read
-// says nothing about writing it.
-//
-// SBPL rules are last-match-wins, which is what makes this expressible at all:
-// Profile.SBPL emits every exclusion after every grant, so the exclusion
-// decides. It is also why these are a separate type rather than a negative
-// entry in a PathSet - the rules have to be ordered, and a set has no order.
-type Exclusions struct {
-	// Read, Write and Exec are withheld from the correspondingly named
-	// fields of a Profile.
-	Read  PathSet
-	Write PathSet
-	Exec  PathSet
+// Only the loopback interface can be named: that is what confining a process
+// to a local proxy needs, and it is the form measured to work. Widening this
+// is not a matter of rendering a different string - it needs a decision about
+// what a remote filter can express that the kernel will enforce, since the
+// kernel matches connections rather than the names a configuration used. An
+// endpoint naming anything else is refused by Validate rather than rendered
+// into a rule that would not match.
+type Endpoint struct {
+	// Host must be LocalhostHost or a loopback address, which is normalized to
+	// LocalhostHost when the endpoint is rendered.
+	Host string
+	// Port must be in 1-65535.
+	Port int
 }
 
-// Normalize returns the exclusions with every path set normalized.
-func (e Exclusions) Normalize() (Exclusions, error) {
-	var err error
-	if e.Read, err = e.Read.Normalize(); err != nil {
-		return Exclusions{}, fmt.Errorf("read: %w", err)
+// Loopback returns an endpoint per port on the loopback interface.
+func Loopback(ports ...int) []Endpoint {
+	out := make([]Endpoint, 0, len(ports))
+	for _, port := range ports {
+		out = append(out, Endpoint{Host: LocalhostHost, Port: port})
 	}
-	if e.Write, err = e.Write.Normalize(); err != nil {
-		return Exclusions{}, fmt.Errorf("write: %w", err)
-	}
-	if e.Exec, err = e.Exec.Normalize(); err != nil {
-		return Exclusions{}, fmt.Errorf("exec: %w", err)
-	}
-	return e, nil
+	return out
 }
 
-// Union returns the exclusions withholding everything either withholds. Both
-// must be normalized.
-//
-// It is the only way exclusions compose, in both Profile.Merge and
-// Profile.Intersect. An exclusion is a restriction rather than a grant, and
-// the alternative - keeping only what both inputs withheld, so that merging
-// could cancel one - loses a restriction silently in the commonest
-// composition there is: Baseline withholds nothing, so merging it with a
-// policy that withholds a credential directory would grant that directory
-// back. Restrictions therefore accumulate and nothing removes them.
-func (e Exclusions) Union(f Exclusions) Exclusions {
-	return Exclusions{
-		Read:  e.Read.Merge(f.Read),
-		Write: e.Write.Merge(f.Write),
-		Exec:  e.Exec.Merge(f.Exec),
+// Validate reports whether the endpoint can be written into a profile. As with
+// MachSet.Validate it is for a caller that wants the error where the endpoint
+// was given.
+func (e Endpoint) Validate() error {
+	_, err := e.normalize()
+	return err
+}
+
+// String renders the endpoint as host:port.
+func (e Endpoint) String() string {
+	return e.Host + ":" + strconv.Itoa(e.Port)
+}
+
+// normalize returns the endpoint with a loopback host spelled LocalhostHost,
+// and reports an error for anything a profile cannot express.
+func (e Endpoint) normalize() (Endpoint, error) {
+	if e.Port < 1 || e.Port > 65535 {
+		return Endpoint{}, fmt.Errorf("%w: %v", ErrInvalidPort, e.Port)
 	}
+	if strings.EqualFold(e.Host, LocalhostHost) {
+		return Endpoint{Host: LocalhostHost, Port: e.Port}, nil
+	}
+	addr, err := netip.ParseAddr(e.Host)
+	if err != nil || !addr.IsLoopback() {
+		return Endpoint{}, fmt.Errorf("%w: %v: only the loopback interface can be named",
+			ErrUnsupportedEndpoint, e)
+	}
+	return Endpoint{Host: LocalhostHost, Port: e.Port}, nil
+}
+
+func (e Endpoint) compare(f Endpoint) int {
+	if c := cmp.Compare(e.Host, f.Host); c != 0 {
+		return c
+	}
+	return cmp.Compare(e.Port, f.Port)
 }
 
 // Profile is a seatbelt policy. Everything not granted by a field is denied:
@@ -144,39 +236,56 @@ func (e Exclusions) Union(f Exclusions) Exclusions {
 // the first in ways that are not apparent from either. Policies that need
 // something outside this model can be written as SBPL and given to Apply
 // directly, at the cost of that guarantee.
+//
+// Profiles are combined with Composition, which is the only way they compose.
+// A Profile written by hand needs no preparation: SBPL and Composition both
+// resolve and validate what they are given.
 type Profile struct {
-	// Read, Write and Exec are the paths that may be read, written and
-	// executed. Read also permits mapping a file as executable, which is
-	// needed for any library the process loads.
+	// Read, Write and Exec are the dimensions of filesystem access. Read also
+	// permits mapping a file as executable, which is needed for any library
+	// the process loads.
 	//
 	// Exec must name every binary the process will reach, including the ones
 	// it reaches indirectly: /bin/sh re-execs itself as /bin/bash, and git
 	// runs helpers such as git-remote-https, so an Exec set naming only the
 	// command the caller asked for will fail in ways that do not look like a
 	// policy decision.
-	Read  PathSet
-	Write PathSet
-	Exec  PathSet
-
-	// Deny withholds paths from Read, Write and Exec. It can only narrow what
-	// they grant, never widen it, and a path it names need not be one they
-	// cover: an exclusion of something already denied is harmless.
-	Deny Exclusions
+	Read  Access
+	Write Access
+	Exec  Access
 
 	// MachLookup is the set of Mach services that may be looked up.
 	MachLookup MachSet
 
-	// LoopbackTCP are the ports on 127.0.0.1 that outbound connections may be
-	// made to. Everything else about the network is denied, including name
-	// resolution, so a process confined to a proxy this way has to let the
-	// proxy resolve names for it.
-	LoopbackTCP []int
+	// Outbound are the destinations outbound connections may be made to.
+	// Everything else about the network is denied, including name resolution,
+	// so a process confined to a proxy this way has to let the proxy resolve
+	// names for it.
+	Outbound []Endpoint
 
 	// Fork permits process-fork, Signal permits signalling, ProcessInfo
 	// permits reading process information, SysctlRead permits sysctl reads and
-	// POSIXShmRead permits reading POSIX shared memory. All five are needed to
-	// start a dynamically linked binary. None is restricted by target, so
-	// Signal and ProcessInfo apply to processes other than this one.
+	// POSIXShmRead permits reading POSIX shared memory.
+	//
+	// Only SysctlRead was measured to be needed to start a binary, and only by
+	// the Go runtime, which cannot determine the system page size without it
+	// and dies before main. /bin/sh, /bin/echo and python3 start with all five
+	// denied.
+	//
+	// Fork is what gates child processes: with process-fork denied, fork and
+	// posix_spawn fail with EPERM, which is where os/exec fails. It does not
+	// gate new code entering this process - a confined process with Exec but
+	// not Fork was measured to replace itself with another image through
+	// execve - so a profile that is meant to prevent a command running another
+	// program has to deny both, and Exec is the one that can name paths.
+	//
+	// Signal is unfiltered, so it permits signalling processes other than this
+	// one. It is not needed in order to signal this one: signals to self were
+	// measured to be permitted under (deny default) with no signal rule at
+	// all, which is why the Go runtime's own use of them survives Signal being
+	// false. Seatbelt can filter signals by target class and by signal number,
+	// which this field does not yet express: it renders an unfiltered
+	// (allow signal) or nothing at all.
 	Fork         bool
 	Signal       bool
 	ProcessInfo  bool
@@ -196,15 +305,23 @@ var stdioDevices = []string{
 }
 
 // Baseline returns a profile granting what a dynamically linked macOS binary
-// was measured to need in order to start at all, and nothing else: no writes,
-// no exec and no network.
+// was measured to need in order to start, and the process capabilities a
+// program is likely to want, and nothing else: no writes, no exec and no
+// network.
+//
+// The capabilities are more than starting requires. Only SysctlRead is
+// strictly needed, by Go binaries alone; the others are granted because
+// denying one produces a command that dies during exec with no output and
+// nothing to attribute it to. Fork is the one worth reconsidering: it is what
+// lets the command spawn children, so a profile that is meant to prevent that
+// clamps it off with a Bound.
 //
 // Its reads and Mach lookups are unrestricted, which is too broad for a
 // profile that is relied upon. It is a starting point for one, not an example
-// of one: merge in what a command needs, then clamp the result to an outer
-// bound with Intersect, and narrow the reads to the directories the command
-// actually loads from. Mach lookups deserve the same treatment and are the
-// more important of the two, since a reachable service will act on the
+// of one: use it as a Composition's Base, add what a command needs as a Grant,
+// and clamp the result with a Bound, narrowing the reads to the directories
+// the command actually loads from. Mach lookups deserve the same treatment and
+// are the more important of the two, since a reachable service will act on the
 // process's behalf; see MachSet.
 //
 // Reads can be scoped by path - Profile.SBPL handles the rules that makes
@@ -225,123 +342,153 @@ func Baseline() Profile {
 	}
 }
 
-// Normalize returns the profile with its path sets and Mach names normalized,
-// its ports sorted and deduplicated, and every value validated. SBPL does this
-// for itself, so it is only needed before Merge or Intersect, which rely on
-// their inputs being normalized.
-func (p Profile) Normalize() (Profile, error) {
+// Composition builds the profile a command runs under. It is the only way
+// profiles compose, and the order is fixed because it is the whole of the
+// model rather than a parameter:
+//
+//	Base is what every command needs. Baseline is what that is on macOS today.
+//
+//	Grants are what this command needs, added to Base. Adding widens, so the
+//	result is only as narrow as the loosest grant, and a grant cannot be
+//	trusted to confine anything by itself.
+//
+//	Bounds are what no command may exceed, applied last. Clamping cannot
+//	widen, so a bound holds whatever the grants asked for - which is what makes
+//	it the part of a policy that does not depend on a grant being right.
+//
+// Withheld paths accumulate throughout, in Base, Grants and Bounds alike:
+// nothing in a composition can hand back a path that any of its inputs
+// withheld.
+//
+// A bound given as a Grant would simply be another thing being added up, and a
+// grant given as a Bound would narrow everything else to itself. Neither is
+// expressible here, which is the reason this type exists rather than exported
+// merge and intersect operations.
+type Composition struct {
+	// Base is the profile the others are applied to. The zero Profile grants
+	// nothing, so an omitted Base means the grants stand alone.
+	Base Profile
+	// Grants are merged into Base in order.
+	Grants []Profile
+	// Bounds each clamp the result, in order.
+	Bounds []Profile
+}
+
+// Profile returns the composed profile, resolved and validated. Each input is
+// prepared exactly once, and an error names the input it came from.
+func (c Composition) Profile() (Profile, error) {
+	out, err := c.Base.normalize()
+	if err != nil {
+		return Profile{}, fmt.Errorf("base: %w", err)
+	}
+	for i, grant := range c.Grants {
+		n, err := grant.normalize()
+		if err != nil {
+			return Profile{}, fmt.Errorf("grant[%v]: %w", i, err)
+		}
+		out = out.widen(n)
+	}
+	for i, bound := range c.Bounds {
+		n, err := bound.normalize()
+		if err != nil {
+			return Profile{}, fmt.Errorf("bound[%v]: %w", i, err)
+		}
+		out = out.clamp(n)
+	}
+	return out, nil
+}
+
+// SBPL returns the composed profile rendered for Apply or Exec.
+func (c Composition) SBPL() (string, error) {
+	p, err := c.Profile()
+	if err != nil {
+		return "", err
+	}
+	return p.SBPL()
+}
+
+// normalize returns the profile with its paths resolved, its Mach names and
+// endpoints validated, and everything in a deterministic order. SBPL and
+// Composition both do this for what they are given, so a caller never needs
+// to.
+func (p Profile) normalize() (Profile, error) {
 	var err error
-	if p.Read, err = p.Read.Normalize(); err != nil {
+	if p.Read, err = p.Read.normalize(); err != nil {
 		return Profile{}, fmt.Errorf("read: %w", err)
 	}
-	if p.Write, err = p.Write.Normalize(); err != nil {
+	if p.Write, err = p.Write.normalize(); err != nil {
 		return Profile{}, fmt.Errorf("write: %w", err)
 	}
-	if p.Exec, err = p.Exec.Normalize(); err != nil {
+	if p.Exec, err = p.Exec.normalize(); err != nil {
 		return Profile{}, fmt.Errorf("exec: %w", err)
 	}
-	if p.Deny, err = p.Deny.Normalize(); err != nil {
-		return Profile{}, fmt.Errorf("deny: %w", err)
-	}
-	if p.MachLookup, err = p.MachLookup.Normalize(); err != nil {
+	if p.MachLookup, err = p.MachLookup.normalize(); err != nil {
 		return Profile{}, err
 	}
-	for _, port := range p.LoopbackTCP {
-		if port < 1 || port > 65535 {
-			return Profile{}, fmt.Errorf("%w: %v", ErrInvalidPort, port)
+	endpoints := make([]Endpoint, 0, len(p.Outbound))
+	for _, e := range p.Outbound {
+		n, err := e.normalize()
+		if err != nil {
+			return Profile{}, err
 		}
+		endpoints = append(endpoints, n)
 	}
-	ports := slices.Clone(p.LoopbackTCP)
-	slices.Sort(ports)
-	p.LoopbackTCP = slices.Compact(ports)
+	p.Outbound = mergeSortedFunc(endpoints, nil, Endpoint.compare)
 	return p, nil
 }
 
-// Merge returns a profile granting everything either profile grants. It is how
-// a profile is assembled: a baseline merged with what one command needs. Note
-// the direction - this widens, and the result is only as safe as the loosest
-// of its inputs, so an outer bound belongs in an Intersect afterwards rather
-// than in one of the inputs here.
-//
-// Exclusions do not widen with the grants. They accumulate: the result
-// withholds everything either input withholds, so merging cannot cancel a
-// restriction. See Exclusions.Union for why that is the only safe direction.
-func (p Profile) Merge(q Profile) (Profile, error) {
-	p, err := p.Normalize()
-	if err != nil {
-		return Profile{}, err
-	}
-	if q, err = q.Normalize(); err != nil {
-		return Profile{}, err
-	}
+// widen returns a profile granting everything either profile grants. Both must
+// be normalized.
+func (p Profile) widen(q Profile) Profile {
 	return Profile{
-		Read:         p.Read.Merge(q.Read),
-		Write:        p.Write.Merge(q.Write),
-		Exec:         p.Exec.Merge(q.Exec),
-		Deny:         p.Deny.Union(q.Deny),
-		MachLookup:   p.MachLookup.Merge(q.MachLookup),
-		LoopbackTCP:  mergeSorted(p.LoopbackTCP, q.LoopbackTCP),
+		Read:         p.Read.widen(q.Read),
+		Write:        p.Write.widen(q.Write),
+		Exec:         p.Exec.widen(q.Exec),
+		MachLookup:   p.MachLookup.merge(q.MachLookup),
+		Outbound:     mergeSortedFunc(p.Outbound, q.Outbound, Endpoint.compare),
 		Fork:         p.Fork || q.Fork,
 		Signal:       p.Signal || q.Signal,
 		ProcessInfo:  p.ProcessInfo || q.ProcessInfo,
 		SysctlRead:   p.SysctlRead || q.SysctlRead,
 		POSIXShmRead: p.POSIXShmRead || q.POSIXShmRead,
 		Stdio:        p.Stdio || q.Stdio,
-	}, nil
+	}
 }
 
-// Intersect returns a profile granting only what both profiles grant. It
-// cannot widen either input, which is what makes it usable as an outer bound:
-// whatever a per-command policy asks for, the result grants nothing the bound
-// does not.
-//
-// It is not a substitute for the kernel composing two profiles, which it will
-// not do - a profile can only be applied once per process. The intersection is
-// computed here so that a single profile, already narrowed, is what the
-// process applies.
-//
-// Exclusions accumulate here as they do in Merge, so a bound can withhold a
-// path whatever the profile it is clamping had to say about it.
-func (p Profile) Intersect(q Profile) (Profile, error) {
-	p, err := p.Normalize()
-	if err != nil {
-		return Profile{}, err
-	}
-	if q, err = q.Normalize(); err != nil {
-		return Profile{}, err
-	}
+// clamp returns a profile granting only what both profiles grant, and
+// withholding everything either withholds. Both must be normalized.
+func (p Profile) clamp(q Profile) Profile {
 	return Profile{
-		Read:         p.Read.Intersect(q.Read),
-		Write:        p.Write.Intersect(q.Write),
-		Exec:         p.Exec.Intersect(q.Exec),
-		Deny:         p.Deny.Union(q.Deny),
-		MachLookup:   p.MachLookup.Intersect(q.MachLookup),
-		LoopbackTCP:  intersectSorted(p.LoopbackTCP, q.LoopbackTCP),
+		Read:         p.Read.clamp(q.Read),
+		Write:        p.Write.clamp(q.Write),
+		Exec:         p.Exec.clamp(q.Exec),
+		MachLookup:   p.MachLookup.intersect(q.MachLookup),
+		Outbound:     intersectSortedFunc(p.Outbound, q.Outbound, Endpoint.compare),
 		Fork:         p.Fork && q.Fork,
 		Signal:       p.Signal && q.Signal,
 		ProcessInfo:  p.ProcessInfo && q.ProcessInfo,
 		SysctlRead:   p.SysctlRead && q.SysctlRead,
 		POSIXShmRead: p.POSIXShmRead && q.POSIXShmRead,
 		Stdio:        p.Stdio && q.Stdio,
-	}, nil
+	}
 }
 
-func mergeSorted[T cmp.Ordered](a, b []T) []T {
+func mergeSortedFunc[T any](a, b []T, compare func(T, T) int) []T {
 	if len(a) == 0 && len(b) == 0 {
 		return nil
 	}
 	merged := slices.Concat(a, b)
-	slices.Sort(merged)
-	return slices.Compact(merged)
+	slices.SortFunc(merged, compare)
+	return slices.CompactFunc(merged, func(x, y T) bool { return compare(x, y) == 0 })
 }
 
-func intersectSorted[T cmp.Ordered](a, b []T) []T {
+func intersectSortedFunc[T any](a, b []T, compare func(T, T) int) []T {
 	common := make([]T, 0, min(len(a), len(b)))
 	for i, j := 0, 0; i < len(a) && j < len(b); {
-		switch {
-		case a[i] < b[j]:
+		switch c := compare(a[i], b[j]); {
+		case c < 0:
 			i++
-		case b[j] < a[i]:
+		case c > 0:
 			j++
 		default:
 			common = append(common, a[i])
@@ -352,12 +499,20 @@ func intersectSorted[T cmp.Ordered](a, b []T) []T {
 	return common
 }
 
+func mergeSorted[T cmp.Ordered](a, b []T) []T {
+	return mergeSortedFunc(a, b, cmp.Compare)
+}
+
+func intersectSorted[T cmp.Ordered](a, b []T) []T {
+	return intersectSortedFunc(a, b, cmp.Compare)
+}
+
 // SBPL renders the profile as a sandbox profile language policy, ready to be
 // given to Apply or Exec. The output is deterministic, so that two profiles
 // granting the same thing render identically and a profile can be compared,
 // logged or recorded as the record of what a command was allowed to do.
 func (p Profile) SBPL() (string, error) {
-	p, err := p.Normalize()
+	p, err := p.normalize()
 	if err != nil {
 		return "", err
 	}
@@ -413,11 +568,11 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 	if ancestors := p.ancestorFilters(); ancestors != "" {
 		fmt.Fprintf(out, "(allow file-read-metadata %v)\n", ancestors)
 	}
-	if len(p.Read) > 0 {
+	if len(p.Read.Allow) > 0 {
 		// file-read* covers data, metadata and extended attributes;
 		// file-map-executable is separate from it and is needed for every
 		// library the process maps.
-		fmt.Fprintf(out, "(allow file-read* file-map-executable %v)\n", p.Read.filters())
+		fmt.Fprintf(out, "(allow file-read* file-map-executable %v)\n", p.Read.Allow.filters())
 		// Every absolute path is resolved from the root directory, and a
 		// subpath rule for /x covers /x and below but not / itself. Without
 		// this a profile whose reads are scoped by path - as against one that
@@ -427,11 +582,11 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 		// reading the directory is a data read.
 		out.WriteString("(allow file-read* (literal \"/\"))\n")
 	}
-	if len(p.Write) > 0 {
-		fmt.Fprintf(out, "(allow file-write* %v)\n", p.Write.filters())
+	if len(p.Write.Allow) > 0 {
+		fmt.Fprintf(out, "(allow file-write* %v)\n", p.Write.Allow.filters())
 	}
-	if len(p.Exec) > 0 {
-		fmt.Fprintf(out, "(allow process-exec %v)\n", p.Exec.filters())
+	if len(p.Exec.Allow) > 0 {
+		fmt.Fprintf(out, "(allow process-exec %v)\n", p.Exec.Allow.filters())
 	}
 	if p.Stdio {
 		fmt.Fprintf(out, "(allow file-read* file-write-data file-ioctl %v)\n",
@@ -440,7 +595,7 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 }
 
 // ancestorFilters renders a path-ancestors filter for each path the profile
-// names, dropping any path another already leads through: a filter for
+// grants, dropping any path another already leads through: a filter for
 // /a/b/c covers /a and /a/b too, so only the deepest paths are needed.
 //
 // Both spellings of each path are included. The resolved one is needed because
@@ -450,12 +605,12 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 // /var both are - has to traverse the link, which no rule about the file
 // covers. Neither failure reports anything beyond EPERM on the open.
 func (p Profile) ancestorFilters() string {
-	capHint := len(p.Read) + len(p.Write) + len(p.Exec)
+	capHint := len(p.Read.Allow) + len(p.Write.Allow) + len(p.Exec.Allow)
 	if p.Stdio {
 		capHint += len(stdioDevices)
 	}
 	paths := make([]string, 0, capHint)
-	for _, set := range []PathSet{p.Read, p.Write, p.Exec} {
+	for _, set := range []PathSet{p.Read.Allow, p.Write.Allow, p.Exec.Allow} {
 		for _, path := range set {
 			paths = append(paths, path.Path)
 			paths = append(paths, path.given...)
@@ -489,17 +644,17 @@ func (p Profile) ancestorFilters() string {
 }
 
 // writeExclusions renders the rules that withhold paths from what the grants
-// above cover. The operations mirror those granted, so that an exclusion from
-// Read withholds mapping the file as executable too; without that a library
+// above cover. The operations mirror those granted, so that a path withheld
+// from Read is withheld from mapping as executable too; without that a library
 // could still be loaded from a path excluded from reading.
 func (p Profile) writeExclusions(out *strings.Builder) {
 	for _, rule := range []struct {
 		paths PathSet
 		ops   string
 	}{
-		{p.Deny.Read, "file-read* file-map-executable"},
-		{p.Deny.Write, "file-write*"},
-		{p.Deny.Exec, "process-exec"},
+		{p.Read.Deny, "file-read* file-map-executable"},
+		{p.Write.Deny, "file-write*"},
+		{p.Exec.Deny, "process-exec"},
 	} {
 		if len(rule.paths) > 0 {
 			fmt.Fprintf(out, "(deny %v %v)\n", rule.ops, rule.paths.denyFilters())
@@ -507,11 +662,11 @@ func (p Profile) writeExclusions(out *strings.Builder) {
 	}
 }
 
-// writeNetwork renders the network rules. The loopback grants come last
+// writeNetwork renders the network rules. The outbound grants come last
 // because SBPL rules are last-match-wins and they have to follow, rather than
 // precede, anything that denies the network.
 func (p Profile) writeNetwork(out *strings.Builder) {
-	for _, port := range p.LoopbackTCP {
-		fmt.Fprintf(out, "(allow network-outbound (remote tcp \"localhost:%v\"))\n", port)
+	for _, e := range p.Outbound {
+		fmt.Fprintf(out, "(allow network-outbound (remote tcp %q))\n", e.String())
 	}
 }

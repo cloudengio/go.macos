@@ -16,8 +16,9 @@
 // second profile at all: [Apply] fails with EPERM, whether the second profile
 // would widen or narrow what the first allows. A policy therefore cannot be
 // tightened from inside the sandbox, by a shim, a wrapper or anything else.
-// Composition has to happen before the process starts, which is what [Profile]
-// and its [Profile.Merge] and [Profile.Intersect] operations are for.
+// Composition has to happen before the process starts, which is what
+// [Composition] is for: a base profile, what a command needs added to it, and
+// an outer bound the result is clamped to, worked out in Go and applied once.
 //
 // Second, a profile that denies by default blocks name resolution, so a
 // process confined to a local proxy cannot resolve hostnames and must leave
@@ -43,9 +44,9 @@
 //
 // Seatbelt is containment for a cooperative but untrusted process, not
 // isolation. Note in particular that denying network access is not by itself
-// containment of egress: reachable Mach services will do network-adjacent work
-// on a process's behalf, and opening a URL through LaunchServices sends data
-// out through a browser without the confined process touching a socket. A
-// profile that matters should name the Mach services it allows rather than
-// setting [MachSet.All].
+// containment of egress: a reachable Mach service does network-adjacent work
+// on a process's behalf, and what stops it is a check inside that service
+// rather than anything in the profile. A profile that matters should name the
+// Mach services it allows rather than setting [MachSet.All]; see [MachSet] for
+// what a broad grant does and does not buy.
 package seatbelt

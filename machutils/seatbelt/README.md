@@ -13,17 +13,14 @@ no provisioning profile and no container, and the policy is chosen when a
 process starts rather than when its binary is signed. That is what makes a
 different policy per command invocation possible.
 
-Three properties of the mechanism shape every use of this package, and all
-three were measured rather than assumed. See sandbox.md in the root of this
-repository for the measurements and for the design they lead to.
-
 First, a profile is applied once per process. It is inherited by children
 and survives exec, but a process that is already sandboxed cannot apply a
 second profile at all: [Apply] fails with EPERM, whether the second profile
 would widen or narrow what the first allows. A policy therefore cannot be
 tightened from inside the sandbox, by a shim, a wrapper or anything else.
-Composition has to happen before the process starts, which is what [Profile]
-and its [Profile.Merge] and [Profile.Intersect] operations are for.
+Composition has to happen before the process starts, which is what
+[Composition] is for: a base profile, what a command needs added to it, and
+an outer bound the result is clamped to, worked out in Go and applied once.
 
 Second, a profile that denies by default blocks name resolution, so a
 process confined to a local proxy cannot resolve hostnames and must leave
@@ -45,16 +42,24 @@ it have to be separately traversable; resolving a path reads the metadata
 of every directory on the way to it; and scoping reads by path requires
 permitting a read of the root directory itself. [Profile.SBPL] emits the
 rules all three need, which is the main reason to build a profile with
-[Profile] rather than write one by hand and pass it to [Apply]. §2.6 and
-§2.7 of sandbox.md have the measurements.
+[Profile] rather than write one by hand and pass it to [Apply].
 
 Seatbelt is containment for a cooperative but untrusted process, not
 isolation. Note in particular that denying network access is not by itself
-containment of egress: reachable Mach services will do network-adjacent
-work on a process's behalf, and opening a URL through LaunchServices sends
-data out through a browser without the confined process touching a socket.
-A profile that matters should name the Mach services it allows rather than
-setting [MachSet.All].
+containment of egress: a reachable Mach service does network-adjacent work
+on a process's behalf, and what stops it is a check inside that service
+rather than anything in the profile. A profile that matters should name the
+Mach services it allows rather than setting [MachSet.All]; see [MachSet] for
+what a broad grant does and does not buy.
+
+## Constants
+### LocalhostHost
+```go
+const LocalhostHost = "localhost"
+```
+LocalhostHost is the only host an Endpoint can name today. See Endpoint.
+
+
 
 ## Variables
 ### ErrApplyFailed
@@ -129,6 +134,16 @@ ErrPathNotRepresentable = errors.New("path cannot be represented in a seatbelt p
 ErrPathNotRepresentable is returned when a path cannot be written into a
 profile, because it contains a character that would end or escape the quoted
 string it appears in.
+
+### ErrUnsupportedEndpoint
+```go
+ErrUnsupportedEndpoint = errors.New("outbound endpoint cannot be expressed in a seatbelt profile")
+
+```
+ErrUnsupportedEndpoint is returned for an outbound endpoint naming
+something a profile cannot express, which today is anything but the loopback
+interface. It is an error rather than a rule that is rendered and does not
+match, since the latter grants nothing and says nothing. See Endpoint.
 
 ### ErrUnsupportedPlatform
 ```go
@@ -224,12 +239,157 @@ Baseline documents what was measured to be enough.
 
 
 ## Types
+### Type Access
+```go
+type Access struct {
+	// Allow is the paths this dimension grants.
+	Allow PathSet
+	// Deny is the paths withheld from Allow. A path it names need not be one
+	// Allow covers: withholding something already denied is harmless.
+	Deny PathSet
+}
+```
+Access is one dimension of filesystem access: the paths it grants, and the
+paths withheld from that grant.
+
+The two are not symmetrical and the asymmetry is the point. Allow is a grant
+and composes like one: widening a profile adds grants, clamping it to a
+bound keeps only what both permit. Deny is a restriction and composes only
+one way - restrictions accumulate, and neither widening nor clamping can
+remove one. See Composition.
+
+Withholding exists because the useful grant is almost always "this tree
+except a few things in it": a home directory without its credentials,
+a repository without its .git/hooks. Enumerating the rest of a tree instead
+is both unreadable and wrong the moment a directory is added to it. Deny
+narrows only the dimension it belongs to: a path withheld from Read is still
+writable unless Write withholds it too.
+
+SBPL rules are last-match-wins, which is what makes withholding expressible
+at all: Profile.SBPL emits every Deny after every Allow, so the Deny
+decides. It is also why Deny is a second set rather than a negative entry in
+the first - the rules have to be ordered, and a set has no order.
+
+### Functions
+
+```go
+func Everything() Access
+```
+Everything returns access to the whole filesystem, withholding nothing.
+It is useful as the permissive side of a clamp, and as a starting point to
+be narrowed; it is not a reasonable grant in a profile that is relied upon.
+
+
+
+
+### Type Composition
+```go
+type Composition struct {
+	// Base is the profile the others are applied to. The zero Profile grants
+	// nothing, so an omitted Base means the grants stand alone.
+	Base Profile
+	// Grants are merged into Base in order.
+	Grants []Profile
+	// Bounds each clamp the result, in order.
+	Bounds []Profile
+}
+```
+Composition builds the profile a command runs under. It is the only way
+profiles compose, and the order is fixed because it is the whole of the
+model rather than a parameter:
+
+    Base is what every command needs. Baseline is what that is on macOS today.
+
+    Grants are what this command needs, added to Base. Adding widens, so the
+    result is only as narrow as the loosest grant, and a grant cannot be
+    trusted to confine anything by itself.
+
+    Bounds are what no command may exceed, applied last. Clamping cannot
+    widen, so a bound holds whatever the grants asked for - which is what makes
+    it the part of a policy that does not depend on a grant being right.
+
+Withheld paths accumulate throughout, in Base, Grants and Bounds alike:
+nothing in a composition can hand back a path that any of its inputs
+withheld.
+
+A bound given as a Grant would simply be another thing being added up,
+and a grant given as a Bound would narrow everything else to itself.
+Neither is expressible here, which is the reason this type exists rather
+than exported merge and intersect operations.
+
+### Methods
+
+```go
+func (c Composition) Profile() (Profile, error)
+```
+Profile returns the composed profile, resolved and validated. Each input is
+prepared exactly once, and an error names the input it came from.
+
+
+```go
+func (c Composition) SBPL() (string, error)
+```
+SBPL returns the composed profile rendered for Apply or Exec.
+
+
+
+
+### Type Endpoint
+```go
+type Endpoint struct {
+	// Host must be LocalhostHost or a loopback address, which is normalized to
+	// LocalhostHost when the endpoint is rendered.
+	Host string
+	// Port must be in 1-65535.
+	Port int
+}
+```
+Endpoint is a destination outbound connections may be made to.
+
+Only the loopback interface can be named: that is what confining a process
+to a local proxy needs, and it is the form measured to work. Widening this
+is not a matter of rendering a different string - it needs a decision about
+what a remote filter can express that the kernel will enforce, since the
+kernel matches connections rather than the names a configuration used.
+An endpoint naming anything else is refused by Validate rather than rendered
+into a rule that would not match.
+
+### Functions
+
+```go
+func Loopback(ports ...int) []Endpoint
+```
+Loopback returns an endpoint per port on the loopback interface.
+
+
+
+### Methods
+
+```go
+func (e Endpoint) String() string
+```
+String renders the endpoint as host:port.
+
+
+```go
+func (e Endpoint) Validate() error
+```
+Validate reports whether the endpoint can be written into a profile. As with
+MachSet.Validate it is for a caller that wants the error where the endpoint
+was given.
+
+
+
+
 ### Type MachSet
 ```go
 type MachSet struct {
 	// All permits every lookup. It is what is needed to exec a dynamically
 	// linked binary today, see Baseline, and it should be replaced by an
 	// explicit list in any profile that is relied upon.
+	//
+	// Names are ignored when it is set, and a set with All is the permissive
+	// side of a clamp: clamping with it narrows nothing.
 	All bool
 	// Names are the global names that may be looked up, e.g.
 	// com.apple.system.notification_center.
@@ -237,33 +397,32 @@ type MachSet struct {
 }
 ```
 MachSet is the set of Mach services a profile permits lookups of. Mach is
-the way a confined process reaches the rest of the system, so this is the
-field that decides whether a profile is containment or decoration: a process
-that can reach LaunchServices can have a URL opened in a browser, and so can
-send data out regardless of what the profile says about the network.
+the way a confined process reaches the rest of the system, and a service
+does work on its caller's behalf that the caller's own rules say nothing
+about, so this is the field to be most careful with.
+
+It is not, by itself, a way out of a (deny default) profile. The route
+usually cited - reach LaunchServices, have a URL opened in a browser,
+and so send data out without touching a socket - needs the lsopen operation
+as well, which such a profile does not grant and this package never emits.
+Measured under Baseline, which permits every lookup, a check of lsopen comes
+back denied while one of mach-lookup comes back allowed; and Apple's own
+profiles grant (allow lsopen) separately from their mach-lookup lists, which
+is what one would expect of an operation that is not implied by reaching
+the service. What a broad grant is, then, is a wide and unmeasured surface,
+where what holds is a check inside each service rather than anything in the
+profile. That is reason enough to replace All with an explicit list in any
+profile that is relied upon.
 
 ### Methods
 
 ```go
-func (m MachSet) Intersect(n MachSet) MachSet
+func (m MachSet) Validate() error
 ```
-Intersect returns a set permitting only the lookups both sets permit.
-Both sets must be normalized.
-
-
-```go
-func (m MachSet) Merge(n MachSet) MachSet
-```
-Merge returns a set permitting every lookup either set permits. Both sets
-must be normalized.
-
-
-```go
-func (m MachSet) Normalize() (MachSet, error)
-```
-Normalize returns the set with its names sorted and deduplicated,
-and reports an error for any name that cannot be written into a profile.
-Names are dropped when All is set, since they add nothing.
+Validate reports whether every name in the set can be written into a
+profile. It is for a caller holding a set it did not build, such as one
+compiling a configuration, that wants the error where the name was given
+rather than when a profile is rendered.
 
 
 
@@ -327,14 +486,6 @@ oversight.
 ### Functions
 
 ```go
-func Everything() PathSet
-```
-Everything returns a PathSet matching the whole filesystem. It is useful
-as the permissive side of an intersection, and as a starting point to be
-narrowed; it is not a reasonable grant in a profile that is relied upon.
-
-
-```go
 func Literal(paths ...string) PathSet
 ```
 Literal returns a PathSet matching each of paths exactly.
@@ -350,31 +501,46 @@ Subtree returns a PathSet matching each of paths and everything below it.
 ### Methods
 
 ```go
-func (s PathSet) Intersect(t PathSet) PathSet
+func (s PathSet) Covers(path string) (bool, error)
 ```
-Intersect returns the entries matched by both sets, which is to say a set
-that grants no more than either of them. Both sets must be normalized.
+Covers reports whether s matches path. The path is resolved first, as a rule
+in a profile is, so that the answer is about the file rather than about the
+spelling.
 
-Where one entry covers the other, the narrower of the two survives:
-a subtree intersected with a path inside it yields the inner path, and
-disjoint entries yield nothing.
-
-
-```go
-func (s PathSet) Merge(t PathSet) PathSet
-```
-Merge returns the entries matched by either set, which is to say a set that
-grants at least as much as each of them. Both sets must be normalized.
+It answers what a set would permit, which is not the same question as
+what the kernel will permit under a rendered profile: a profile grants and
+withholds in several dimensions and the rules interact. Use it to explain
+a policy, not to predict an outcome - Check, and ultimately attempting the
+operation, do that.
 
 
 ```go
 func (s PathSet) Normalize() (PathSet, error)
 ```
-Normalize returns the set with every path resolved, entries that are already
-covered by another entry removed, and the remainder in a deterministic
-order. Sets must be normalized before they are compared, merged or
-intersected, so that two sets naming the same paths by different routes
-behave alike. Profile.Normalize does this for a whole profile.
+Normalize returns the set with every path resolved, every path that another
+entry already covers removed, and the remainder in a deterministic order.
+It reports an error for a path that is relative or cannot be written into a
+profile.
+
+Resolving is not a tidiness measure. Seatbelt matches the resolved path,
+and on macOS /tmp, /var and /etc are all links into /private, so a rule
+naming /tmp/x matches nothing at all - not even an access through /tmp/x.
+That is among the easiest ways to write a profile that appears to grant
+something and does not: the rule is accepted, and every access it was meant
+to permit fails with EPERM.
+
+Resolving the rule is only half of it, because the path a process uses is
+matched as the process spells it. Reaching /private/tmp/x through /tmp/x
+also requires traversing the link at /tmp, which is a metadata read on
+the link itself and not covered by any rule about the file. Both halves
+are emitted by Profile.SBPL, which is why the original spelling is kept
+alongside the resolved one.
+
+Profile.SBPL and Composition.Profile normalize what they are given,
+so a profile never needs this. It is exported for a caller that holds a set
+apart from a profile - one compiling a configuration, say - and wants a bad
+path reported where it was written, and the set it keeps thereafter to be
+the resolved one, since that is what Covers answers about.
 
 
 
@@ -382,27 +548,27 @@ behave alike. Profile.Normalize does this for a whole profile.
 ### Type Profile
 ```go
 type Profile struct {
-	// Read, Write and Exec are the paths that may be read, written and
-	// executed. Read also permits mapping a file as executable, which is
-	// needed for any library the process loads.
+	// Read, Write and Exec are the dimensions of filesystem access. Read also
+	// permits mapping a file as executable, which is needed for any library
+	// the process loads.
 	//
 	// Exec must name every binary the process will reach, including the ones
 	// it reaches indirectly: /bin/sh re-execs itself as /bin/bash, and git
 	// runs helpers such as git-remote-https, so an Exec set naming only the
 	// command the caller asked for will fail in ways that do not look like a
 	// policy decision.
-	Read  PathSet
-	Write PathSet
-	Exec  PathSet
+	Read  Access
+	Write Access
+	Exec  Access
 
 	// MachLookup is the set of Mach services that may be looked up.
 	MachLookup MachSet
 
-	// LoopbackTCP are the ports on 127.0.0.1 that outbound connections may be
-	// made to. Everything else about the network is denied, including name
-	// resolution, so a process confined to a proxy this way has to let the
-	// proxy resolve names for it.
-	LoopbackTCP []int
+	// Outbound are the destinations outbound connections may be made to.
+	// Everything else about the network is denied, including name resolution,
+	// so a process confined to a proxy this way has to let the proxy resolve
+	// names for it.
+	Outbound []Endpoint
 
 	// Fork permits process-fork, Signal permits signalling, ProcessInfo
 	// permits reading process information, SysctlRead permits sysctl reads and
@@ -433,6 +599,10 @@ widens the first in ways that are not apparent from either. Policies that
 need something outside this model can be written as SBPL and given to Apply
 directly, at the cost of that guarantee.
 
+Profiles are combined with Composition, which is the only way they compose.
+A Profile written by hand needs no preparation: SBPL and Composition both
+resolve and validate what they are given.
+
 ### Functions
 
 ```go
@@ -444,10 +614,10 @@ no exec and no network.
 
 Its reads and Mach lookups are unrestricted, which is too broad for a
 profile that is relied upon. It is a starting point for one, not an example
-of one: merge in what a command needs, then clamp the result to an outer
-bound with Intersect, and narrow the reads to the directories the command
-actually loads from. Mach lookups deserve the same treatment and are the
-more important of the two, since a reachable service will act on the
+of one: use it as a Composition's Base, add what a command needs as a Grant,
+and clamp the result with a Bound, narrowing the reads to the directories
+the command actually loads from. Mach lookups deserve the same treatment and
+are the more important of the two, since a reachable service will act on the
 process's behalf; see MachSet.
 
 Reads can be scoped by path - Profile.SBPL handles the rules that makes
@@ -459,39 +629,6 @@ than this, and can be confined much more tightly.
 
 
 ### Methods
-
-```go
-func (p Profile) Intersect(q Profile) (Profile, error)
-```
-Intersect returns a profile granting only what both profiles grant. It
-cannot widen either input, which is what makes it usable as an outer bound:
-whatever a per-command policy asks for, the result grants nothing the bound
-does not.
-
-It is not a substitute for the kernel composing two profiles, which it will
-not do - a profile can only be applied once per process. The intersection
-is computed here so that a single profile, already narrowed, is what the
-process applies.
-
-
-```go
-func (p Profile) Merge(q Profile) (Profile, error)
-```
-Merge returns a profile granting everything either profile grants. It is
-how a profile is assembled: a baseline merged with what one command needs.
-Note the direction - this widens, and the result is only as safe as the
-loosest of its inputs, so an outer bound belongs in an Intersect afterwards
-rather than in one of the inputs here.
-
-
-```go
-func (p Profile) Normalize() (Profile, error)
-```
-Normalize returns the profile with its path sets and Mach names normalized,
-its ports sorted and deduplicated, and every value validated. SBPL does this
-for itself, so it is only needed before Merge or Intersect, which rely on
-their inputs being normalized.
-
 
 ```go
 func (p Profile) SBPL() (string, error)

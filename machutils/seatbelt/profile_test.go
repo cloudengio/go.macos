@@ -15,6 +15,16 @@ import (
 	"cloudeng.io/macos/machutils/seatbelt"
 )
 
+// allow and allowFiles are shorthand for the common case of access that
+// withholds nothing: a subtree and an exact path respectively.
+func allow(paths ...string) seatbelt.Access {
+	return seatbelt.Access{Allow: seatbelt.Subtree(paths...)}
+}
+
+func allowFiles(paths ...string) seatbelt.Access {
+	return seatbelt.Access{Allow: seatbelt.Literal(paths...)}
+}
+
 // sbpl renders p, failing the test if it cannot be rendered.
 func sbpl(t *testing.T, p seatbelt.Profile) string {
 	t.Helper()
@@ -25,18 +35,28 @@ func sbpl(t *testing.T, p seatbelt.Profile) string {
 	return out
 }
 
+// compose composes c, failing the test if it cannot be composed.
+func compose(t *testing.T, c seatbelt.Composition) seatbelt.Profile {
+	t.Helper()
+	p, err := c.Profile()
+	if err != nil {
+		t.Fatalf("composing the profile: %v", err)
+	}
+	return p
+}
+
 // TestSBPL verifies the rendered policy in full, since a rule that is subtly
 // not what was meant is the failure mode of a profile: the kernel accepts it
 // and denies things nobody intended.
 func TestSBPL(t *testing.T) {
 	p := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/usr/lib"),
-		Write:       seatbelt.Subtree("/private/tmp/out"),
-		Exec:        seatbelt.Literal("/bin/sh"),
-		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.b", "com.apple.a", "com.apple.a"}},
-		LoopbackTCP: []int{8080, 1024, 8080},
-		Fork:        true,
-		SysctlRead:  true,
+		Read:       allow("/usr/lib"),
+		Write:      allow("/private/tmp/out"),
+		Exec:       allowFiles("/bin/sh"),
+		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.b", "com.apple.a", "com.apple.a"}},
+		Outbound:   seatbelt.Loopback(8080, 1024, 8080),
+		Fork:       true,
+		SysctlRead: true,
 	}
 	want := strings.Join([]string{
 		`(version 1)`,
@@ -58,20 +78,15 @@ func TestSBPL(t *testing.T) {
 	}
 }
 
-// TestSBPLExclusions verifies that exclusions render after every grant, which
-// is what makes them exclusions: SBPL is last-match-wins, so a rule emitted
-// before a grant would be overridden by it and withhold nothing.
-func TestSBPLExclusions(t *testing.T) {
+// TestSBPLWithheld verifies that withheld paths render after every grant, which
+// is what makes them withheld at all: SBPL is last-match-wins, so a rule
+// emitted before a grant would be overridden by it and withhold nothing.
+func TestSBPLWithheld(t *testing.T) {
 	p := seatbelt.Profile{
-		Read:  seatbelt.Subtree("/usr"),
-		Write: seatbelt.Subtree("/private/tmp"),
-		Exec:  seatbelt.Subtree("/usr/bin"),
-		Deny: seatbelt.Exclusions{
-			Read:  seatbelt.Subtree("/usr/lib/secret"),
-			Write: seatbelt.Literal("/private/tmp/keep"),
-			Exec:  seatbelt.Literal("/usr/bin/sudo"),
-		},
-		LoopbackTCP: []int{8080},
+		Read:     seatbelt.Access{Allow: seatbelt.Subtree("/usr"), Deny: seatbelt.Subtree("/usr/lib/secret")},
+		Write:    seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp"), Deny: seatbelt.Literal("/private/tmp/keep")},
+		Exec:     seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin"), Deny: seatbelt.Literal("/usr/bin/sudo")},
+		Outbound: seatbelt.Loopback(8080),
 	}
 	want := strings.Join([]string{
 		`(version 1)`,
@@ -100,63 +115,54 @@ func TestSBPLExclusions(t *testing.T) {
 			t.Skip("/tmp is not a symbolic link on this platform")
 		}
 		got := sbpl(t, seatbelt.Profile{
-			Read: seatbelt.Subtree("/tmp"),
-			Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/tmp/secret")},
+			Read: seatbelt.Access{Allow: seatbelt.Subtree("/tmp"), Deny: seatbelt.Subtree("/tmp/secret")},
 		})
-		for _, want := range []string{
-			fmt.Sprintf(`(deny file-read* file-map-executable (subpath "%v/secret") (subpath "/tmp/secret"))`, resolved),
-		} {
-			if !strings.Contains(got, want) {
-				t.Errorf("got\n%v\nwant it to contain %v", got, want)
-			}
+		want := fmt.Sprintf(`(deny file-read* file-map-executable (subpath "%v/secret") (subpath "/tmp/secret"))`, resolved)
+		if !strings.Contains(got, want) {
+			t.Errorf("got\n%v\nwant it to contain %v", got, want)
 		}
 	})
 }
 
-// TestExclusionsCompose verifies that exclusions accumulate in both
-// directions, which is the one part of the model that is not symmetric with
-// the grants: merging widens what is granted but cannot cancel a restriction.
+// TestWithheldAccumulates verifies the one part of the model that is not
+// symmetric with the grants: composing widens what is granted but can never
+// cancel a restriction, whether the restriction arrived in the base, in a
+// grant or in a bound.
 //
 // The case that matters is the commonest composition there is. Baseline reads
-// the whole filesystem and withholds nothing, so an exclusion that merging
-// could cancel would be cancelled by every profile built on it, which is
-// every profile that execs a command.
-func TestExclusionsCompose(t *testing.T) {
+// the whole filesystem and withholds nothing, so a restriction that adding a
+// profile could cancel would be cancelled by every profile built on it, which
+// is every profile that execs a command.
+func TestWithheldAccumulates(t *testing.T) {
 	a := seatbelt.Profile{
-		Read: seatbelt.Subtree("/usr"),
-		Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/usr/lib")},
+		Read: seatbelt.Access{Allow: seatbelt.Subtree("/usr"), Deny: seatbelt.Subtree("/usr/lib")},
 	}
 	b := seatbelt.Profile{
-		Read: seatbelt.Subtree("/usr"),
-		Deny: seatbelt.Exclusions{Read: seatbelt.Subtree("/usr/share")},
+		Read: seatbelt.Access{Allow: seatbelt.Subtree("/usr"), Deny: seatbelt.Subtree("/usr/share")},
 	}
 	want := `(deny file-read* file-map-executable (subpath "/usr/lib") (subpath "/usr/share"))`
 
-	merged, err := a.Merge(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sbpl(t, merged); !strings.Contains(got, want) {
-		t.Errorf("merged: got\n%v\nwant it to contain %v", got, want)
-	}
-
-	bounded, err := a.Intersect(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := sbpl(t, bounded); !strings.Contains(got, want) {
-		t.Errorf("intersected: got\n%v\nwant it to contain %v", got, want)
-	}
-
-	t.Run("merging with a profile that withholds nothing", func(t *testing.T) {
-		merged, err := seatbelt.Baseline().Merge(a)
-		if err != nil {
-			t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		c    seatbelt.Composition
+	}{
+		{"both as grants", seatbelt.Composition{Grants: []seatbelt.Profile{a, b}}},
+		{"one as a bound", seatbelt.Composition{Grants: []seatbelt.Profile{a}, Bounds: []seatbelt.Profile{b}}},
+		{"one as the base", seatbelt.Composition{Base: a, Grants: []seatbelt.Profile{b}}},
+	} {
+		if got := sbpl(t, compose(t, tc.c)); !strings.Contains(got, want) {
+			t.Errorf("%v: got\n%v\nwant it to contain %v", tc.name, got, want)
 		}
-		got := sbpl(t, merged)
+	}
+
+	t.Run("a base that withholds nothing", func(t *testing.T) {
+		got := sbpl(t, compose(t, seatbelt.Composition{
+			Base:   seatbelt.Baseline(),
+			Grants: []seatbelt.Profile{a},
+		}))
 		if want := `(deny file-read* file-map-executable (subpath "/usr/lib"))`; !strings.Contains(got, want) {
-			t.Errorf("got\n%v\nwant it to contain %v. An exclusion that a merge "+
-				"with Baseline can cancel is an exclusion that never survives", got, want)
+			t.Errorf("got\n%v\nwant it to contain %v. A path that a composition "+
+				"with Baseline hands back is a path that is never withheld", got, want)
 		}
 	})
 }
@@ -164,8 +170,13 @@ func TestExclusionsCompose(t *testing.T) {
 // TestSBPLDeniesByDefault verifies that the zero profile grants nothing, so
 // that a field left unset is a denial rather than an omission.
 func TestSBPLDeniesByDefault(t *testing.T) {
-	got := sbpl(t, seatbelt.Profile{})
-	if want := "(version 1)\n(deny default)\n"; got != want {
+	const want = "(version 1)\n(deny default)\n"
+	if got := sbpl(t, seatbelt.Profile{}); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// So is the zero composition, which is the same statement about the thing
+	// that builds profiles rather than about one profile.
+	if got := sbpl(t, compose(t, seatbelt.Composition{})); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -181,7 +192,7 @@ func TestSBPLResolvesPaths(t *testing.T) {
 	if err != nil {
 		t.Skipf("/tmp cannot be resolved on this platform: %v", err)
 	}
-	got := sbpl(t, seatbelt.Profile{Read: seatbelt.Subtree("/tmp/./x/..")})
+	got := sbpl(t, seatbelt.Profile{Read: allow("/tmp/./x/..")})
 	want := []string{
 		fmt.Sprintf("(subpath %q)", resolved),
 		fmt.Sprintf("(path-ancestors %q)", resolved),
@@ -208,13 +219,21 @@ func TestInvalidProfiles(t *testing.T) {
 		profile seatbelt.Profile
 		want    error
 	}{
-		{"a relative path", seatbelt.Profile{Read: seatbelt.Subtree("usr/lib")}, seatbelt.ErrPathNotAbsolute},
-		{"a quoted path", seatbelt.Profile{Write: seatbelt.Subtree(`/tmp/a"b`)}, seatbelt.ErrPathNotRepresentable},
-		{"an escaped path", seatbelt.Profile{Exec: seatbelt.Literal(`/tmp/a\b`)}, seatbelt.ErrPathNotRepresentable},
-		{"a path with carriage return", seatbelt.Profile{Read: seatbelt.Literal("/tmp/a\rb")}, seatbelt.ErrPathNotRepresentable},
-		{"a path with NUL byte", seatbelt.Profile{Read: seatbelt.Literal("/tmp/a\x00b")}, seatbelt.ErrPathNotRepresentable},
-		{"a port of zero", seatbelt.Profile{LoopbackTCP: []int{0}}, seatbelt.ErrInvalidPort},
-		{"a port out of range", seatbelt.Profile{LoopbackTCP: []int{65536}}, seatbelt.ErrInvalidPort},
+		{"a relative path", seatbelt.Profile{Read: allow("usr/lib")}, seatbelt.ErrPathNotAbsolute},
+		{"a relative withheld path",
+			seatbelt.Profile{Read: seatbelt.Access{Deny: seatbelt.Subtree("usr/lib")}}, seatbelt.ErrPathNotAbsolute},
+		{"a quoted path", seatbelt.Profile{Write: allow(`/tmp/a"b`)}, seatbelt.ErrPathNotRepresentable},
+		{"an escaped path", seatbelt.Profile{Exec: allowFiles(`/tmp/a\b`)}, seatbelt.ErrPathNotRepresentable},
+		{"a path with carriage return", seatbelt.Profile{Read: allowFiles("/tmp/a\rb")}, seatbelt.ErrPathNotRepresentable},
+		{"a path with NUL byte", seatbelt.Profile{Read: allowFiles("/tmp/a\x00b")}, seatbelt.ErrPathNotRepresentable},
+		{"a port of zero", seatbelt.Profile{Outbound: seatbelt.Loopback(0)}, seatbelt.ErrInvalidPort},
+		{"a port out of range", seatbelt.Profile{Outbound: seatbelt.Loopback(65536)}, seatbelt.ErrInvalidPort},
+		{"an endpoint with no host",
+			seatbelt.Profile{Outbound: []seatbelt.Endpoint{{Port: 8080}}}, seatbelt.ErrUnsupportedEndpoint},
+		{"an endpoint somewhere else",
+			seatbelt.Profile{Outbound: []seatbelt.Endpoint{{Host: "10.0.0.1", Port: 443}}}, seatbelt.ErrUnsupportedEndpoint},
+		{"an endpoint named rather than addressed",
+			seatbelt.Profile{Outbound: []seatbelt.Endpoint{{Host: "api.example.com", Port: 443}}}, seatbelt.ErrUnsupportedEndpoint},
 		{"a mach name with a space", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a b"}}}, seatbelt.ErrInvalidMachName},
 		{"a mach name with a tab", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a\tb"}}}, seatbelt.ErrInvalidMachName},
 		{"a mach name with a NUL byte", seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"a\x00b"}}}, seatbelt.ErrInvalidMachName},
@@ -227,29 +246,62 @@ func TestInvalidProfiles(t *testing.T) {
 	}
 }
 
-// TestMerge verifies that merging widens: the result grants everything either
-// input granted. It is how a profile is assembled from a baseline and what a
-// command needs.
-func TestMerge(t *testing.T) {
+// TestLoopbackSpellings verifies that every spelling of the loopback interface
+// renders as the one form measured to work, so that a profile does not depend
+// on which of them a configuration happened to use.
+func TestLoopbackSpellings(t *testing.T) {
+	for _, host := range []string{"localhost", "LOCALHOST", "127.0.0.1", "127.0.0.53", "::1"} {
+		p := seatbelt.Profile{Outbound: []seatbelt.Endpoint{{Host: host, Port: 8080}}}
+		want := `(allow network-outbound (remote tcp "localhost:8080"))`
+		if got := sbpl(t, p); !strings.Contains(got, want) {
+			t.Errorf("%v: got\n%v\nwant it to contain %v", host, got, want)
+		}
+	}
+}
+
+// TestCompositionNamesTheFailingInput verifies that an input which cannot be
+// prepared is reported along with where it came from. A composition takes
+// several profiles and the one that is wrong is the only useful part of the
+// answer.
+func TestCompositionNamesTheFailingInput(t *testing.T) {
+	bad := seatbelt.Profile{Read: allow("usr/lib")}
+	for _, tc := range []struct {
+		c    seatbelt.Composition
+		want string
+	}{
+		{seatbelt.Composition{Base: bad}, "base"},
+		{seatbelt.Composition{Grants: []seatbelt.Profile{{}, bad}}, "grant[1]"},
+		{seatbelt.Composition{Bounds: []seatbelt.Profile{bad}}, "bound[0]"},
+	} {
+		_, err := tc.c.Profile()
+		if !errors.Is(err, seatbelt.ErrPathNotAbsolute) {
+			t.Errorf("got %v, want %v", err, seatbelt.ErrPathNotAbsolute)
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("got %v, want it to name %v", err, tc.want)
+		}
+	}
+}
+
+// TestComposeGrants verifies that grants are added up: the result grants
+// everything any of them granted. It is how a profile is assembled from a
+// baseline and what a command needs.
+func TestComposeGrants(t *testing.T) {
 	a := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/usr/lib"),
-		Write:       seatbelt.Subtree("/private/tmp/a"),
-		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.a"}},
-		LoopbackTCP: []int{1024},
-		Fork:        true,
+		Read:       allow("/usr/lib"),
+		Write:      allow("/private/tmp/a"),
+		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.a"}},
+		Outbound:   seatbelt.Loopback(1024),
+		Fork:       true,
 	}
 	b := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/usr/share"),
-		Write:       seatbelt.Subtree("/private/tmp/b"),
-		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.b"}},
-		LoopbackTCP: []int{2048},
-		Stdio:       true,
+		Read:       allow("/usr/share"),
+		Write:      allow("/private/tmp/b"),
+		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.b"}},
+		Outbound:   seatbelt.Loopback(2048),
+		Stdio:      true,
 	}
-	merged, err := a.Merge(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := sbpl(t, merged)
+	got := sbpl(t, compose(t, seatbelt.Composition{Grants: []seatbelt.Profile{a, b}}))
 	for _, want := range []string{
 		`(subpath "/usr/lib") (subpath "/usr/share")`,
 		`(subpath "/private/tmp/a") (subpath "/private/tmp/b")`,
@@ -265,17 +317,14 @@ func TestMerge(t *testing.T) {
 	}
 }
 
-// TestMergeSubsumes verifies that merging a subtree with a path inside it
-// keeps only the subtree, so that a merged profile does not accumulate rules
-// that say the same thing.
-func TestMergeSubsumes(t *testing.T) {
-	outer := seatbelt.Profile{Read: seatbelt.Subtree("/usr")}
-	inner := seatbelt.Profile{Read: seatbelt.Subtree("/usr/lib")}
-	merged, err := outer.Merge(inner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := sbpl(t, merged)
+// TestComposeSubsumes verifies that a grant of a subtree and a grant of a path
+// inside it keep only the subtree, so that a composed profile does not
+// accumulate rules that say the same thing.
+func TestComposeSubsumes(t *testing.T) {
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Base:   seatbelt.Profile{Read: allow("/usr")},
+		Grants: []seatbelt.Profile{{Read: allow("/usr/lib")}},
+	}))
 	if want := `(allow file-read* file-map-executable (subpath "/usr"))`; !strings.Contains(got, want) {
 		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}
@@ -284,34 +333,33 @@ func TestMergeSubsumes(t *testing.T) {
 	}
 }
 
-// TestIntersect verifies that intersecting narrows and cannot widen, which is
-// what makes it usable as an outer bound on whatever a per-command policy
-// asks for.
-func TestIntersect(t *testing.T) {
+// TestComposeBounds verifies that a bound cannot be widened by anything,
+// which is what makes it the part of a policy that does not depend on the
+// grants being right.
+func TestComposeBounds(t *testing.T) {
 	bound := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/usr"),
-		Write:       seatbelt.Subtree("/private/tmp/project"),
-		Exec:        seatbelt.Literal("/bin/sh", "/bin/cat"),
-		MachLookup:  seatbelt.MachSet{Names: []string{"com.apple.a", "com.apple.b"}},
-		LoopbackTCP: []int{1024},
-		Fork:        true,
-		Stdio:       true,
+		Read:       allow("/usr"),
+		Write:      allow("/private/tmp/project"),
+		Exec:       allowFiles("/bin/sh", "/bin/cat"),
+		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.a", "com.apple.b"}},
+		Outbound:   seatbelt.Loopback(1024),
+		Fork:       true,
+		Stdio:      true,
 	}
-	policy := seatbelt.Profile{
-		// Everything here is wider than the bound, or outside it entirely.
-		Read:        seatbelt.Everything(),
-		Write:       seatbelt.Subtree("/private/tmp"),
-		Exec:        seatbelt.Literal("/bin/sh", "/bin/rm"),
-		MachLookup:  seatbelt.MachSet{All: true},
-		LoopbackTCP: []int{1024, 2048},
-		Fork:        true,
-		Signal:      true,
+	// Everything here is wider than the bound, or outside it entirely.
+	grant := seatbelt.Profile{
+		Read:       seatbelt.Everything(),
+		Write:      allow("/private/tmp"),
+		Exec:       allowFiles("/bin/sh", "/bin/rm"),
+		MachLookup: seatbelt.MachSet{All: true},
+		Outbound:   seatbelt.Loopback(1024, 2048),
+		Fork:       true,
+		Signal:     true,
 	}
-	bounded, err := bound.Intersect(policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := sbpl(t, bounded)
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Grants: []seatbelt.Profile{grant},
+		Bounds: []seatbelt.Profile{bound},
+	}))
 	for _, want := range []string{
 		// The narrower of each pair survives.
 		`(allow file-read* file-map-executable (subpath "/usr"))`,
@@ -328,30 +376,94 @@ func TestIntersect(t *testing.T) {
 	for _, notWant := range []string{
 		"/bin/rm", // not permitted by the bound
 		"localhost:2048",
-		"(allow signal)", // granted by the policy alone
+		"(allow signal)", // granted by the grant alone
 		"(allow mach-lookup)\n",
+		"/dev/null", // granted by the bound alone
 	} {
 		if strings.Contains(got, notWant) {
 			t.Errorf("got\n%v\nwant it not to contain %v", got, notWant)
 		}
 	}
-	// Stdio is granted by the bound alone, so the intersection drops it.
-	if strings.Contains(got, "/dev/null") {
-		t.Errorf("got\n%v\nwant it not to grant the stdio devices", got)
+}
+
+// TestComposeBoundsLast verifies the property the order exists for: a grant
+// added after a bound was named is still bounded by it. Nothing a caller can
+// pass to a Composition is applied after the bounds.
+func TestComposeBoundsLast(t *testing.T) {
+	bound := seatbelt.Profile{
+		Read:  seatbelt.Everything(),
+		Write: allow("/private/tmp/project"),
+		Exec:  allowFiles("/bin/sh"),
+	}
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Base:   seatbelt.Baseline(),
+		Grants: []seatbelt.Profile{{Write: allow("/")}, {Exec: allow("/")}},
+		Bounds: []seatbelt.Profile{bound},
+	}))
+	if want := `(allow file-write* (subpath "/private/tmp/project"))`; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
+	}
+	if want := `(allow process-exec (literal "/bin/sh"))`; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
+	}
+	if notWant := `(allow file-write* (subpath "/"))`; strings.Contains(got, notWant) {
+		t.Errorf("got\n%v\nwant it not to contain %v", got, notWant)
 	}
 }
 
-// TestIntersectDisjoint verifies that intersecting disjoint path sets grants
-// nothing, rather than falling back to either side.
-func TestIntersectDisjoint(t *testing.T) {
-	a := seatbelt.Profile{Write: seatbelt.Subtree("/private/tmp/a")}
-	b := seatbelt.Profile{Write: seatbelt.Subtree("/private/tmp/b")}
-	bounded, err := a.Intersect(b)
-	if err != nil {
-		t.Fatal(err)
+// TestComposeBoundsCompound verifies that several bounds each narrow the
+// result, rather than the last one deciding.
+func TestComposeBoundsCompound(t *testing.T) {
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Grants: []seatbelt.Profile{{Read: seatbelt.Everything()}},
+		Bounds: []seatbelt.Profile{
+			{Read: allow("/usr", "/bin")},
+			{Read: allow("/usr")},
+		},
+	}))
+	if want := `(allow file-read* file-map-executable (subpath "/usr"))`; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}
-	if got := sbpl(t, bounded); strings.Contains(got, "file-write") {
+	if notWant := "/bin"; strings.Contains(got, notWant) {
+		t.Errorf("got\n%v\nwant it not to contain %v", got, notWant)
+	}
+}
+
+// TestComposeBoundsDisjoint verifies that bounding with something disjoint
+// grants nothing, rather than falling back to either side.
+func TestComposeBoundsDisjoint(t *testing.T) {
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Grants: []seatbelt.Profile{{Write: allow("/private/tmp/a")}},
+		Bounds: []seatbelt.Profile{{Write: allow("/private/tmp/b")}},
+	}))
+	if strings.Contains(got, "file-write") {
 		t.Errorf("got\n%v\nwant no write rule at all", got)
+	}
+}
+
+// TestMachSetAllIsThePermissiveSide verifies that a set permitting every
+// lookup narrows nothing when it bounds another, and that names alongside All
+// add nothing. It is the same shape as the trap that withheld paths fall into,
+// and worth pinning for the same reason.
+func TestMachSetAllIsThePermissiveSide(t *testing.T) {
+	named := seatbelt.Profile{MachLookup: seatbelt.MachSet{Names: []string{"com.apple.a"}}}
+	all := seatbelt.Profile{MachLookup: seatbelt.MachSet{All: true, Names: []string{"com.apple.b"}}}
+
+	got := sbpl(t, compose(t, seatbelt.Composition{
+		Grants: []seatbelt.Profile{named},
+		Bounds: []seatbelt.Profile{all},
+	}))
+	if want := `(allow mach-lookup (global-name "com.apple.a"))`; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
+	}
+	// The name listed beside All was dropped rather than granted.
+	if notWant := "com.apple.b"; strings.Contains(got, notWant) {
+		t.Errorf("got\n%v\nwant it not to contain %v", got, notWant)
+	}
+	// The other way round, adding All to a grant permits every lookup.
+	got = sbpl(t, compose(t, seatbelt.Composition{Grants: []seatbelt.Profile{named, all}}))
+	if want := "(allow mach-lookup)\n"; !strings.Contains(got, want) {
+		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}
 }
 
@@ -372,8 +484,8 @@ func TestBaselineIsDeterministic(t *testing.T) {
 }
 
 // TestSymlinkAncestorsPreserved verifies that unresolved symlink spellings
-// remain in path-ancestors even when the resolved entry is subsumed, merged,
-// or intersected with another spelling of the same path.
+// remain in path-ancestors even when the resolved entry is subsumed, composed
+// with, or bounded by another spelling of the same path.
 func TestSymlinkAncestorsPreserved(t *testing.T) {
 	dir := t.TempDir()
 	realDir := filepath.Join(dir, "real")
@@ -392,7 +504,7 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 
 	// Subsumed symlinked subpath keeps its unresolved ancestor filter.
 	p := seatbelt.Profile{
-		Write: seatbelt.Subtree(realDir, filepath.Join(linkA, "sub")),
+		Write: allow(realDir, filepath.Join(linkA, "sub")),
 	}
 	got := sbpl(t, p)
 	if want := fmt.Sprintf("(path-ancestors %q)", filepath.Join(linkA, "sub")); !strings.Contains(got, want) {
@@ -401,8 +513,8 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 
 	// Duplicate resolved paths reached via two symlinks preserve both in a
 	// deterministic order regardless of input ordering.
-	ab := sbpl(t, seatbelt.Profile{Read: seatbelt.Literal(filepath.Join(linkA, "sub"), filepath.Join(linkB, "sub"))})
-	ba := sbpl(t, seatbelt.Profile{Read: seatbelt.Literal(filepath.Join(linkB, "sub"), filepath.Join(linkA, "sub"))})
+	ab := sbpl(t, seatbelt.Profile{Read: allowFiles(filepath.Join(linkA, "sub"), filepath.Join(linkB, "sub"))})
+	ba := sbpl(t, seatbelt.Profile{Read: allowFiles(filepath.Join(linkB, "sub"), filepath.Join(linkA, "sub"))})
 	if ab != ba {
 		t.Errorf("order changed SBPL:\n%v\nvs\n%v", ab, ba)
 	}
@@ -412,16 +524,14 @@ func TestSymlinkAncestorsPreserved(t *testing.T) {
 		}
 	}
 
-	// Intersecting an already-resolved path with a symlinked spelling keeps the
+	// Bounding an already-resolved path with a symlinked spelling keeps the
 	// symlink traversal grant.
-	resolvedOnly := seatbelt.Profile{Write: seatbelt.Subtree(realDir)}
-	viaLink := seatbelt.Profile{Write: seatbelt.Subtree(linkA)}
-	bounded, err := resolvedOnly.Intersect(viaLink)
-	if err != nil {
-		t.Fatal(err)
-	}
+	bounded := compose(t, seatbelt.Composition{
+		Grants: []seatbelt.Profile{{Write: allow(realDir)}},
+		Bounds: []seatbelt.Profile{{Write: allow(linkA)}},
+	})
 	if want := fmt.Sprintf("(path-ancestors %q)", linkA); !strings.Contains(sbpl(t, bounded), want) {
-		t.Errorf("intersected symlink:\n%v\nwant it to contain %v", sbpl(t, bounded), want)
+		t.Errorf("bounded symlink:\n%v\nwant it to contain %v", sbpl(t, bounded), want)
 	}
 }
 
@@ -437,7 +547,7 @@ func TestSymlinkTargetValidation(t *testing.T) {
 	if err := os.Symlink(badTarget, link); err != nil {
 		t.Fatal(err)
 	}
-	_, err := (seatbelt.Profile{Read: seatbelt.Literal(link)}).SBPL()
+	_, err := (seatbelt.Profile{Read: allowFiles(link)}).SBPL()
 	if !errors.Is(err, seatbelt.ErrPathNotRepresentable) {
 		t.Errorf("got %v, want %v", err, seatbelt.ErrPathNotRepresentable)
 	}

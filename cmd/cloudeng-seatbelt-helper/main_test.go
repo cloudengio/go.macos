@@ -74,12 +74,12 @@ func TestHelper(t *testing.T) {
 
 	grants := seatbelt.Profile{
 		// /bin/sh re-execs itself as /bin/bash, so both have to be permitted.
-		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
-		Write: seatbelt.Subtree(allowed),
+		Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
+		Write: seatbelt.Access{Allow: seatbelt.Subtree(allowed)},
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Baseline().Merge(grants)
+	p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}

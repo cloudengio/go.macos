@@ -24,6 +24,12 @@ var ErrInvalidMachName = errors.New("invalid mach service name")
 // ErrInvalidPort is returned when a TCP port falls outside 1-65535.
 var ErrInvalidPort = errors.New("invalid tcp port")
 
+// ErrUnsupportedEndpoint is returned for an outbound endpoint naming something
+// a profile cannot express, which today is anything but the loopback
+// interface. It is an error rather than a rule that is rendered and does not
+// match, since the latter grants nothing and says nothing. See Endpoint.
+var ErrUnsupportedEndpoint = errors.New("outbound endpoint cannot be expressed in a seatbelt profile")
+
 // ErrNoCommand is returned by Exec when it is given no command to run, or one
 // that is not an absolute path. Seatbelt policies are written in terms of
 // resolved paths, so the caller, not the environment, decides which binary

@@ -132,7 +132,7 @@ func TestWriteConfinement(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Write = seatbelt.Subtree(allowed)
+	p.Write.Allow = seatbelt.Subtree(allowed)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -165,7 +165,7 @@ func TestReadConfinement(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Read = seatbelt.Literal(readable)
+	p.Read.Allow = seatbelt.Literal(readable)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -204,11 +204,15 @@ func TestExclusions(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Read = seatbelt.Subtree(dir)
-	p.Write = seatbelt.Subtree(dir)
-	p.Deny = seatbelt.Exclusions{
-		Read:  seatbelt.Literal(filepath.Join(dir, "credentials")).Merge(seatbelt.Subtree(secrets)),
-		Write: seatbelt.Subtree(secrets),
+	p.Read = seatbelt.Access{
+		Allow: seatbelt.Subtree(dir),
+		Deny: append(
+			seatbelt.Literal(filepath.Join(dir, "credentials")),
+			seatbelt.Subtree(secrets)...),
+	}
+	p.Write = seatbelt.Access{
+		Allow: seatbelt.Subtree(dir),
+		Deny:  seatbelt.Subtree(secrets),
 	}
 	profile := profileFile(t, p)
 
@@ -244,7 +248,7 @@ func TestLoopbackPort(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.LoopbackTCP = []int{allowed}
+	p.Outbound = seatbelt.Loopback(allowed)
 	profile := profileFile(t, p)
 
 	if got, want := outcome(t, profile, "-connect", fmt.Sprintf("127.0.0.1:%v", allowed)), "ECONNREFUSED"; got != want {
@@ -262,7 +266,7 @@ func TestLoopbackPort(t *testing.T) {
 // proxy.
 func TestNameResolutionDenied(t *testing.T) {
 	p := inProcess()
-	p.LoopbackTCP = []int{unusedPort(t)}
+	p.Outbound = seatbelt.Loopback(unusedPort(t))
 	profile := profileFile(t, p)
 
 	if got := outcome(t, profile, "-resolve", "example.com"); got == "ok" {
@@ -277,7 +281,7 @@ func TestNameResolutionDenied(t *testing.T) {
 func TestApplyIsOneShot(t *testing.T) {
 	first := profileFile(t, inProcess())
 	second := inProcess()
-	second.Write = seatbelt.Subtree(t.TempDir())
+	second.Write.Allow = seatbelt.Subtree(t.TempDir())
 	if got, want := outcome(t, first, "-apply-again", profileFile(t, second)), "EPERM"; got != want {
 		t.Errorf("applying a second profile: got %v, want %v", got, want)
 	}
@@ -294,7 +298,7 @@ func TestCheck(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Read = seatbelt.Subtree(dir)
+	p.Read.Allow = seatbelt.Subtree(dir)
 	profile := profileFile(t, p)
 
 	for _, tc := range []struct {
@@ -335,7 +339,7 @@ func TestCheckIsUnreliable(t *testing.T) {
 	}
 
 	p := inProcess()
-	p.Write = seatbelt.Subtree(allowed)
+	p.Write.Allow = seatbelt.Subtree(allowed)
 	profile := profileFile(t, p)
 
 	if got, want := outcome(t, profile, "-write", outside), "EPERM"; got != want {
@@ -376,12 +380,12 @@ func TestExec(t *testing.T) {
 		// /bin/sh re-execs itself as /bin/bash, so a set naming only the
 		// command asked for is not enough. Nothing about the failure says so,
 		// which is what the subtest below records.
-		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
-		Write: seatbelt.Subtree(allowed),
+		Exec:  allowFiles("/bin/sh", "/bin/bash"),
+		Write: allow(allowed),
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Baseline().Merge(grants)
+	p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,8 +401,8 @@ func TestExec(t *testing.T) {
 	}
 
 	t.Run("without the shell's own re-exec permitted", func(t *testing.T) {
-		grants.Exec = seatbelt.Literal("/bin/sh")
-		p, err := seatbelt.Baseline().Merge(grants)
+		grants.Exec.Allow = seatbelt.Literal("/bin/sh")
+		p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -431,13 +435,13 @@ func TestExecUnderScopedReads(t *testing.T) {
 	}
 
 	p := seatbelt.Profile{
-		Read: seatbelt.Subtree(
+		Read: allow(
 			// What the loader and the shell need, and nothing else: no /etc,
 			// no home directory, no /Applications.
 			"/usr/lib", "/usr/share", "/System", "/bin", "/dev",
 			"/private/var/db", allowed),
-		Write:        seatbelt.Subtree(allowed),
-		Exec:         seatbelt.Literal("/bin/sh", "/bin/bash"),
+		Write:        allow(allowed),
+		Exec:         allowFiles("/bin/sh", "/bin/bash"),
 		MachLookup:   seatbelt.MachSet{All: true},
 		Fork:         true,
 		Signal:       true,

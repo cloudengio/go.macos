@@ -1,0 +1,61 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+// Package policy expresses seatbelt profiles as cloudeng.io/cmdutil/permissions
+// configuration, so that the policy a command runs under is written in the
+// same YAML, matched the same way, and extended through the same registry as
+// every other permission a command is given.
+//
+// A config names actions and the permissions each one is granted. The
+// permission functions registered here describe a
+// [cloudeng.io/macos/machutils/seatbelt.Profile], and [Compose] turns the
+// [permissions.Decision] for a matched action into one.
+//
+// Most of them are the essential vocabulary every implementation of
+// [permissions.Config] must provide, and mean here what they mean anywhere:
+// read_fs, write_fs, exec_fs, their _file variants, and net_connect. The rest
+// are specific to seatbelt - mach_lookup and process - and a configuration
+// using them is naming the platform it needs. What a profile cannot enforce as
+// written is refused when the configuration is compiled: net_connect confines
+// egress to named ports on the loopback interface, which is what running a
+// command against a local proxy needs, and a target naming anything else is an
+// error rather than something quietly narrowed.
+//
+// # What the match does and does not do
+//
+// Actions are matched by regular expression against a command line, which is
+// what the tools this is meant to work with already do, and matching a command
+// line is not a security boundary: a string can be written more ways than a
+// pattern can anticipate. The difference is what the match is for. Here it
+// selects a policy, and the kernel then enforces that policy on the syscalls
+// the command actually makes, whatever its command line said. A command that
+// matches the wrong action gets the wrong profile; it does not get no profile.
+//
+// Three things keep that honest, and a configuration that omits them is
+// relying on the match after all:
+//
+// A config denies by default. [permissions.Policy.CheckAction] returns a
+// decision that is not allowed when no action matches, so an unanticipated
+// command line fails closed rather than running unconfined.
+//
+// Withheld paths hold whatever the match cannot. A path withheld with
+// !read_fs(...) is withheld from every action that is granted, because
+// restrictions accumulate through every part of a [seatbelt.Composition] and
+// nothing composes them away.
+//
+// A bound limits what any match can grant. [Compose] passes it to
+// [seatbelt.Composition] as a bound, which cannot widen anything, so the worst
+// a mismatched action can do is bounded by something written once rather than
+// by the pattern that matched.
+//
+// # Granting and withholding
+//
+// Polarity comes from the configuration, not from the permission: a plain
+// expression grants and a ! expression withholds. Read, write and exec can be
+// withheld, since a profile can exclude paths from what it grants. The other
+// dimensions cannot - a profile has no way to withhold one Mach service while
+// granting the rest, or one port - so !mach_lookup(...), !net_connect(...)
+// and !process(...) are refused by [Compose] rather than accepted and
+// silently ignored.
+package policy

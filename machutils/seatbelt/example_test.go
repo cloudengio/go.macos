@@ -20,44 +20,38 @@ import (
 // only the binary it was asked to run, and reach only the proxy whose port is
 // not known until launch time.
 //
-// The order of the three steps is the whole of the model. Baseline is merged
-// with the invocation's grants, which widens, and the result is then clamped by
-// Intersect, which cannot widen anything: whatever a per-command policy asks
-// for, the outcome grants nothing the bound does not. Putting the bound into
-// the merge instead would make it one more thing being added up rather than a
-// limit on the total.
+// The three parts of a Composition are not interchangeable, and that is the
+// whole of the model. The base is what every command needs. A grant is what
+// this command needs, added on top, so the result is only as narrow as the
+// loosest grant. A bound is applied last and cannot widen anything, so it
+// holds whatever the grants asked for. A bound passed as a grant would be one
+// more thing being added up rather than a limit on the total.
 func Example() {
 	// What this invocation is allowed to do, as the caller asking for it sees
 	// it. Nothing here is trusted to be reasonable.
 	grants := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/private/tmp/project"),
-		Write:       seatbelt.Subtree("/private/tmp/project/out"),
-		Exec:        seatbelt.Literal("/usr/bin/true"),
-		LoopbackTCP: []int{8080},
-	}
-
-	// Baseline grants what a dynamically linked binary needs in order to start
-	// at all, and no writes, no exec and no network.
-	profile, err := seatbelt.Baseline().Merge(grants)
-	if err != nil {
-		log.Fatal(err)
+		Read:     seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")},
+		Write:    seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
+		Exec:     seatbelt.Access{Allow: seatbelt.Literal("/usr/bin/true")},
+		Outbound: seatbelt.Loopback(8080),
 	}
 
 	// The outer bound: the most any invocation may be granted, whatever it
 	// asked for. Baseline reads the whole filesystem, so without this the
-	// merge above would too.
+	// composition would too.
 	bound := seatbelt.Baseline()
-	bound.Read = seatbelt.Subtree("/usr", "/bin", "/System", "/private/tmp/project")
-	bound.Write = seatbelt.Subtree("/private/tmp/project")
-	bound.Exec = seatbelt.Subtree("/usr/bin")
-	bound.LoopbackTCP = []int{8080}
+	bound.Read = seatbelt.Access{Allow: seatbelt.Subtree("/usr", "/bin", "/System", "/private/tmp/project")}
+	bound.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")}
+	bound.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin")}
+	bound.Outbound = seatbelt.Loopback(8080)
 
-	profile, err = profile.Intersect(bound)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	sbpl, err := profile.SBPL()
+	// Baseline grants what a dynamically linked binary needs in order to start
+	// at all, and no writes, no exec and no network.
+	sbpl, err := seatbelt.Composition{
+		Base:   seatbelt.Baseline(),
+		Grants: []seatbelt.Profile{grants},
+		Bounds: []seatbelt.Profile{bound},
+	}.SBPL()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -81,101 +75,116 @@ func Example() {
 	// (allow network-outbound (remote tcp "localhost:8080"))
 }
 
-// ExampleProfile_Merge shows that merging widens, which is what assembling a
+// ExampleComposition shows grants adding up, which is what assembling a
 // profile out of a baseline and a command's needs amounts to. The direction
-// matters: the result is only as narrow as the loosest of its inputs, so a
-// limit does not belong in either of them.
-func ExampleProfile_Merge() {
-	base := seatbelt.Profile{
-		Exec:        seatbelt.Literal("/bin/sh"),
-		LoopbackTCP: []int{8080},
-	}
-	// /bin/sh re-execs itself as /bin/bash, so a profile naming only the
-	// command asked for aborts it during exec with nothing to say why.
-	more := seatbelt.Profile{
-		Exec:        seatbelt.Literal("/bin/bash"),
-		LoopbackTCP: []int{9090},
-	}
-
-	merged, err := base.Merge(more)
+// matters: the result is only as narrow as the loosest grant, so a limit does
+// not belong in one.
+func ExampleComposition() {
+	profile, err := seatbelt.Composition{
+		Grants: []seatbelt.Profile{
+			{
+				Exec:     seatbelt.Access{Allow: seatbelt.Literal("/bin/sh")},
+				Outbound: seatbelt.Loopback(8080),
+			},
+			// /bin/sh re-execs itself as /bin/bash, so a profile naming only
+			// the command asked for aborts it during exec with nothing to say
+			// why.
+			{
+				Exec:     seatbelt.Access{Allow: seatbelt.Literal("/bin/bash")},
+				Outbound: seatbelt.Loopback(9090),
+			},
+		},
+	}.Profile()
 	if err != nil {
 		log.Fatal(err)
 	}
-	for _, p := range merged.Exec {
+	for _, p := range profile.Exec.Allow {
 		fmt.Println("exec", p.Path)
 	}
-	fmt.Println("ports", merged.LoopbackTCP)
+	fmt.Println("outbound", profile.Outbound)
 
 	// Output:
 	// exec /bin/bash
 	// exec /bin/sh
-	// ports [8080 9090]
+	// outbound [localhost:8080 localhost:9090]
 }
 
-// ExampleProfile_Intersect shows an outer bound being applied to a policy that
-// asked for more than it. Intersect is the only composition that can be
-// trusted not to grant something neither input did, which is what makes it the
-// one to put between a caller's request and what is applied.
+// ExampleComposition_bound shows an outer bound applied to a grant that asked
+// for more than it. A bound is the only part of a composition that can be
+// trusted not to grant something no input did, which is what makes it the part
+// to put between a caller's request and what is applied.
 //
-// Note that the kernel will not do this: a profile can be applied only once per
-// process and cannot be narrowed afterwards, so the intersection is computed
-// here and a single, already narrow profile is what the process applies.
-func ExampleProfile_Intersect() {
+// Note that the kernel will not do this: a profile can be applied only once
+// per process and cannot be narrowed afterwards, so the bound is applied here
+// and a single, already narrow profile is what the process applies.
+func ExampleComposition_bound() {
 	requested := seatbelt.Profile{
-		Read:        seatbelt.Everything(),
-		Write:       seatbelt.Subtree("/private/tmp"),
-		LoopbackTCP: []int{8080, 9090},
-		Fork:        true,
+		Read:     seatbelt.Everything(),
+		Write:    seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp")},
+		Outbound: seatbelt.Loopback(8080, 9090),
+		Fork:     true,
 	}
 	bound := seatbelt.Profile{
-		Read:        seatbelt.Subtree("/usr/lib"),
-		Write:       seatbelt.Subtree("/private/tmp/project/out"),
-		LoopbackTCP: []int{8080},
+		Read:     seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib")},
+		Write:    seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
+		Outbound: seatbelt.Loopback(8080),
 	}
 
-	allowed, err := requested.Intersect(bound)
+	allowed, err := seatbelt.Composition{
+		Grants: []seatbelt.Profile{requested},
+		Bounds: []seatbelt.Profile{bound},
+	}.Profile()
 	if err != nil {
 		log.Fatal(err)
 	}
-	for _, p := range allowed.Read {
+	for _, p := range allowed.Read.Allow {
 		fmt.Println("read", p.Path)
 	}
 	// The narrower of the two survives: a write to the whole of /private/tmp
 	// was asked for and only the one directory inside it is granted.
-	for _, p := range allowed.Write {
+	for _, p := range allowed.Write.Allow {
 		fmt.Println("write", p.Path)
 	}
-	fmt.Println("ports", allowed.LoopbackTCP)
+	fmt.Println("outbound", allowed.Outbound)
 	// The bound did not grant it, so neither does the result.
 	fmt.Println("fork", allowed.Fork)
 
 	// Output:
 	// read /usr/lib
 	// write /private/tmp/project/out
-	// ports [8080]
+	// outbound [localhost:8080]
 	// fork false
 }
 
-// ExamplePathSet_Intersect shows how paths narrow against each other: a
-// subtree intersected with something inside it yields the inside, and two
-// paths with nothing in common yield nothing at all rather than either of them.
-func ExamplePathSet_Intersect() {
-	outer, err := seatbelt.Subtree("/usr", "/private/tmp").Normalize()
-	if err != nil {
-		log.Fatal(err)
-	}
-	inner, err := seatbelt.Subtree("/usr/lib").Merge(
-		seatbelt.Literal("/private/etc/hosts")).Normalize()
-	if err != nil {
-		log.Fatal(err)
+// ExampleAccess shows what withholding is for, and that it is not symmetrical
+// with granting: a composition adds up what is withheld as well as what is
+// granted, so nothing that is withheld anywhere can be handed back by
+// something composed with it.
+func ExampleAccess() {
+	home := seatbelt.Access{
+		Allow: seatbelt.Subtree("/private/tmp/project"),
+		// The useful grant is almost always a tree without a few things in it.
+		Deny: seatbelt.Literal("/private/tmp/project/.env"),
 	}
 
-	for _, p := range outer.Intersect(inner) {
-		fmt.Println(p.Path, p.Subtree)
+	profile, err := seatbelt.Composition{
+		// A base that reads everything and withholds nothing.
+		Base:   seatbelt.Profile{Read: seatbelt.Everything()},
+		Grants: []seatbelt.Profile{{Read: home}},
+	}.Profile()
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, p := range profile.Read.Allow {
+		fmt.Println("read", p.Path)
+	}
+	for _, p := range profile.Read.Deny {
+		fmt.Println("but not", p.Path)
 	}
 
 	// Output:
-	// /usr/lib true
+	// read /
+	// but not /private/tmp/project/.env
 }
 
 // ExampleSubtree shows why a path set resolves what it is given, and why it
@@ -187,6 +196,9 @@ func ExamplePathSet_Intersect() {
 // and does not: the profile compiles, and every access it was meant to permit
 // fails with EPERM. Profile.SBPL also emits the grants needed to traverse the
 // link, which no rule about the file itself covers.
+//
+// A profile needs none of this done for it; Normalize is for a caller holding
+// a set of its own, which wants a bad path reported where it was written.
 func ExampleSubtree() {
 	set, err := seatbelt.Subtree("/tmp/project").Normalize()
 	if err != nil {
@@ -210,7 +222,7 @@ func ExampleApply() {
 	profile := seatbelt.Profile{
 		// Nothing may be written, nothing executed and nothing reached over
 		// the network: everything a Profile does not grant is denied.
-		Read:       seatbelt.Subtree("/usr/lib", "/private/etc"),
+		Read:       seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib", "/private/etc")},
 		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.system.notification_center"}},
 		SysctlRead: true,
 		Stdio:      true,
@@ -237,16 +249,15 @@ func ExampleApply() {
 // fresh process for each, since the first profile applied is the only one that
 // process will ever have. See cmd/cloudeng-seatbelt-helper and Example_broker.
 func ExampleExec() {
-	profile, err := seatbelt.Baseline().Merge(seatbelt.Profile{
-		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
-		Write: seatbelt.Subtree("/private/tmp/project/out"),
-		Fork:  true,
-		Stdio: true,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	sbpl, err := profile.SBPL()
+	sbpl, err := seatbelt.Composition{
+		Base: seatbelt.Baseline(),
+		Grants: []seatbelt.Profile{{
+			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
+			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
+			Fork:  true,
+			Stdio: true,
+		}},
+	}.SBPL()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -268,16 +279,15 @@ func ExampleExec() {
 // that there is no file to be swapped between being written and being read, and
 // no copy of the policy in the confined process's own arguments.
 func Example_broker() {
-	profile, err := seatbelt.Baseline().Merge(seatbelt.Profile{
-		Exec:  seatbelt.Literal("/bin/sh", "/bin/bash"),
-		Write: seatbelt.Subtree("/private/tmp/project/out"),
-		Fork:  true,
-		Stdio: true,
-	})
-	if err != nil {
-		log.Fatal(err)
-	}
-	sbpl, err := profile.SBPL()
+	sbpl, err := seatbelt.Composition{
+		Base: seatbelt.Baseline(),
+		Grants: []seatbelt.Profile{{
+			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
+			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
+			Fork:  true,
+			Stdio: true,
+		}},
+	}.SBPL()
 	if err != nil {
 		log.Fatal(err)
 	}
