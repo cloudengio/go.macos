@@ -15,8 +15,3 @@ func Apply(_ string) error {
 func Exec(_ string, _, _ []string) error {
 	return ErrCgoDisabled
 }
-
-// Check returns an error when cgo is disabled.
-func Check(_ int, _ Operation, _ string) (bool, error) {
-	return false, ErrCgoDisabled
-}

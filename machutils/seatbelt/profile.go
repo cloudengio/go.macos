@@ -660,9 +660,8 @@ func (p Profile) writeExclusions(out *strings.Builder) {
 	}
 }
 
-// writeNetwork renders the network rules. The outbound grants come last
-// because SBPL rules are last-match-wins and they have to follow, rather than
-// precede, anything that denies the network.
+// writeNetwork renders the outbound network rules. It runs after (deny default)
+// and before writeExclusions, which only emits filesystem denials.
 func (p Profile) writeNetwork(out *strings.Builder) {
 	for _, e := range p.Outbound {
 		fmt.Fprintf(out, "(allow network-outbound (remote tcp %q))\n", e.String())

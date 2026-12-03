@@ -184,24 +184,58 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// wrap returns the command line that runs c.command under the run subcommand.
-func wrap(self string, fl *hookFlags, c toolCommand) string {
-	parts := []string{shellQuote(self), "run", "--config=" + shellQuote(fl.Config)}
-	if fl.Bound != "" {
-		parts = append(parts, "--bound="+shellQuote(fl.Bound))
+// shellUnquote reverses shellQuote for a single POSIX single-quoted word,
+// returning false if s is not a single shellQuote-encoded argument.
+func shellUnquote(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '\'' || s[len(s)-1] != '\'' {
+		return "", false
 	}
-	parts = append(parts, "--shell", "--", shellQuote(c.command))
+	unquoted := strings.ReplaceAll(s[1:len(s)-1], `'\''`, "'")
+	return unquoted, shellQuote(unquoted) == s
+}
+
+func isShellSafeToken(s string) bool {
+	return s != "" && !strings.ContainsAny(s, " \t\n\r'\"\\$`|&;()<>")
+}
+
+func wrapPrefix(self string, fl *hookFlags, quoted bool) string {
+	quote := func(s string) string {
+		if quoted {
+			return shellQuote(s)
+		}
+		return s
+	}
+	parts := []string{quote(self), "run", "--config=" + quote(fl.Config)}
+	if fl.Bound != "" {
+		parts = append(parts, "--bound="+quote(fl.Bound))
+	}
+	parts = append(parts, "--shell", "--", "")
 	return strings.Join(parts, " ")
 }
 
-// alreadyWrapped reports whether a command line is one this hook produced. The
-// rewritten command is run by the harness as a new tool call, which this hook
-// is asked about in turn, so without this it would wrap its own wrapper
-// indefinitely.
-func alreadyWrapped(self, command string) bool {
-	trimmed := strings.TrimPrefix(strings.TrimSpace(command), "'")
-	return strings.HasPrefix(trimmed, self) &&
-		strings.Contains(command, " run ") && strings.Contains(command, "--config=")
+// wrap returns the command line that runs c.command under the run subcommand.
+func wrap(self string, fl *hookFlags, c toolCommand) string {
+	return wrapPrefix(self, fl, true) + shellQuote(c.command)
+}
+
+// alreadyWrapped reports whether a command line is one this hook produced for
+// the same executable and policy flags. The rewritten command is run by the
+// harness as a new tool call, which this hook is asked about in turn, so without
+// this it would wrap its own wrapper indefinitely. Checking the full prefix and
+// verifying the trailing argument is a single shell-quoted token prevents a
+// command from triggering abstention with altered flags or chained shell ops.
+func alreadyWrapped(self string, fl *hookFlags, command string) bool {
+	if rest, ok := strings.CutPrefix(command, wrapPrefix(self, fl, true)); ok {
+		_, ok := shellUnquote(rest)
+		return ok
+	}
+	if isShellSafeToken(self) && isShellSafeToken(fl.Config) && (fl.Bound == "" || isShellSafeToken(fl.Bound)) {
+		if rest, ok := strings.CutPrefix(command, wrapPrefix(self, fl, false)); ok {
+			_, ok := shellUnquote(rest)
+			return ok
+		}
+	}
+	return false
 }
 
 // reply renders a decision in the dialect it was asked in.
@@ -239,40 +273,51 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 	if err != nil {
 		return nil, err
 	}
-	if !c.governs() || alreadyWrapped(self, c.command) {
+	if !c.governs() {
 		return nil, nil
 	}
 	if fl.Config == "" {
 		return nil, errors.New("--config is required")
 	}
+	absConfig, err := absConfigList(fl.Config)
+	if err != nil {
+		return nil, err
+	}
+	absBound, err := absConfigList(fl.Bound)
+	if err != nil {
+		return nil, fmt.Errorf("bound: %w", err)
+	}
+	resolvedFlags := &hookFlags{
+		Config: absConfig,
+		Bound:  absBound,
+		Self:   fl.Self,
+		Decide: fl.Decide,
+	}
+	if alreadyWrapped(self, resolvedFlags, c.command) {
+		return nil, nil
+	}
 
 	// The decision is made against the command line as the agent wrote it,
 	// which is also what the rewritten command will be matched against when
 	// it reaches the run subcommand, so the two cannot disagree.
-	run := &runFlags{Config: fl.Config, Bound: fl.Bound, Shell: true, Baseline: true}
-	cmd, err := resolve([]string{c.command}, true)
+	run := &runFlags{Config: resolvedFlags.Config, Bound: resolvedFlags.Bound, Shell: true, Baseline: true}
+	dec, err := decisionFor(ctx, run, []string{c.command})
 	if err != nil {
-		return nil, err
-	}
-	_, dec, err := profileFor(ctx, run, cmd)
-	switch {
-	case errors.Is(err, errDenied):
-		return reply(c, false, err.Error(), "")
-	case err != nil:
-		// A configuration that cannot be compiled, or a command the profile
-		// could not be built for, denies rather than allows: the alternative
-		// is running unconfined because the policy could not be worked out.
+		// Every failure denies, whether it is the configuration refusing the
+		// command (policy.ErrNotAllowed, policy.ErrCannotExec) or the
+		// configuration failing to compile at all: the alternative is running
+		// unconfined because the policy could not be worked out.
 		return reply(c, false, err.Error(), "")
 	}
 
 	reason := fmt.Sprintf("action %q: confined by seatbelt", dec.Action)
-	if fl.Decide {
+	if resolvedFlags.Decide {
 		// Without the rewrite the harness runs the command itself and nothing
 		// is enforced. It is offered for comparing against the harness's own
 		// decisions, not for use.
 		return reply(c, true, reason+" (not enforced: --decide-only)", "")
 	}
-	return reply(c, true, reason, wrap(self, fl, c))
+	return reply(c, true, reason, wrap(self, resolvedFlags, c))
 }
 
 // executable returns the path to put in a rewritten command: the one given,

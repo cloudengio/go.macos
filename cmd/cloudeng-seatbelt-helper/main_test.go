@@ -118,7 +118,10 @@ func TestHelperRefusals(t *testing.T) {
 		{"an empty profile", "", []string{"/bin/sh", "-c", "echo ran"}, "is empty"},
 		{"an unparseable profile", "(this is not a profile", []string{"/bin/sh", "-c", "echo ran"}, "failed to apply"},
 		{"no command", valid, nil, "usage:"},
-		{"a command that is not an absolute path", valid, []string{"sh", "-c", "echo ran"}, "no absolute path"},
+		{"a command that is not an absolute path", valid, []string{"sh", "-c", "echo ran"}, "must be an absolute path"},
+		{"a -path that is not absolute", valid, []string{"-path=sh", "sh", "-c", "echo ran"}, "must be an absolute path"},
+		{"a negative profile descriptor", valid, []string{"-profile-fd=-1", "/bin/sh", "-c", "echo ran"}, "invalid profile descriptor"},
+		{"an unopened profile descriptor", valid, []string{"-profile-fd=999999", "/bin/sh", "-c", "echo ran"}, "reading the profile"},
 	} {
 		stdout, stderr, err := runHelper(t, tc.sbpl, tc.args...)
 		if err == nil {
@@ -131,6 +134,69 @@ func TestHelperRefusals(t *testing.T) {
 		if !strings.Contains(stderr, tc.want) {
 			t.Errorf("%v: got stderr %q, want it to contain %q", tc.name, stderr, tc.want)
 		}
+	}
+}
+
+// TestHelperProfileFD verifies that the descriptor the profile arrives on can
+// be named, which is what lets a caller pass descriptors of its own. With it
+// fixed at 3 the caller's first ExtraFiles entry was read as the profile.
+func TestHelperProfileFD(t *testing.T) {
+	p := seatbelt.Baseline()
+	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/echo")}
+	p.Stdio = true
+	sbpl, err := p.SBPL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "profile.sb")
+	if err := os.WriteFile(path, []byte(sbpl), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer profile.Close()
+
+	// A descriptor of the caller's own first, so the profile lands on 4.
+	theirs, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer theirs.Close()
+
+	cmd := exec.Command(testBinary, "-profile-fd=4", "/bin/echo", "ran-on-fd-4")
+	cmd.ExtraFiles = []*os.File{theirs, profile}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("%v (stderr: %s)", err, stderr.String())
+	}
+	if got, want := strings.TrimSpace(stdout.String()), "ran-on-fd-4"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestHelperPreservesArgv0 verifies that -path lets the command keep the
+// argv[0] its caller chose. os/exec sets it to the name as written rather
+// than to the resolved path, so a helper that took the program from argv[0]
+// would change what every command sees as its own name.
+func TestHelperPreservesArgv0(t *testing.T) {
+	// Baseline grants no exec, so the profile has to permit the shell, which
+	// re-execs itself as /bin/bash.
+	p := seatbelt.Baseline()
+	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")}
+	p.Stdio = true
+	sbpl, err := p.SBPL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, runErr := runHelper(t, sbpl, "-path=/bin/sh", "--", "my-chosen-name", "-c", "echo $0")
+	if runErr != nil {
+		t.Fatalf("%v (stderr: %s)", runErr, stderr)
+	}
+	if got, want := strings.TrimSpace(stdout), "my-chosen-name"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

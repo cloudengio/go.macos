@@ -74,22 +74,12 @@ even if it would narrow rather than widen the policy.
 
 ### ErrCgoDisabled
 ```go
-ErrCgoDisabled = errors.New("cgo is required to apply or check a seatbelt profile")
+ErrCgoDisabled = errors.New("cgo is required to apply a seatbelt profile")
 
 ```
-ErrCgoDisabled is returned when a profile is applied or checked in
-an environment where cgo is disabled. The sandbox is reached through
-libsandbox, for which no syscall wrapper is available.
-
-### ErrCheckFailed
-```go
-ErrCheckFailed = errors.New("the seatbelt policy check could not be made")
-
-```
-ErrCheckFailed is returned when a policy check cannot be made, as opposed
-to being made and reporting that the operation is not permitted. Checking
-process-exec against a path is one such case: the kernel rejects it with
-EINVAL.
+ErrCgoDisabled is returned when a profile is applied in an environment where
+cgo is disabled. The sandbox is reached through libsandbox, for which no
+syscall wrapper is available.
 
 ### ErrInvalidMachName
 ```go
@@ -150,9 +140,9 @@ match, since the latter grants nothing and says nothing. See Endpoint.
 ErrUnsupportedPlatform = errors.New("seatbelt profiles can only be applied on macOS")
 
 ```
-ErrUnsupportedPlatform is returned when a profile is applied or checked on
-a platform that has no seatbelt. Profiles can still be built and rendered
-anywhere, which is what allows them to be unit tested off a macOS host.
+ErrUnsupportedPlatform is returned when a profile is applied on a platform
+that has no seatbelt. Profiles can still be built and rendered anywhere,
+which is what allows them to be unit tested off a macOS host.
 
 
 
@@ -170,50 +160,10 @@ cannot apply another, so this returns an error wrapping ErrApplyFailed
 on a second call even for a profile that would narrow the policy further.
 There is likewise no way to remove or widen a profile, and no way to ask
 the kernel whether one is in effect: a caller that needs to know has to
-remember. Check answers the related but different question of whether a
-particular operation is currently permitted.
+remember.
 
 The practical consequence is that a policy per command invocation means a
 process per command invocation. See Exec.
-
-### Func Check
-```go
-func Check(pid int, op Operation, path string) (bool, error)
-```
-Check reports whether op is currently permitted for the process pid,
-which may be 0 for the running process.
-
-It is worth less than it appears and should not be the only thing a profile
-is verified with. Read operations were measured to be answered correctly
-under both a deny-default and an allow-default profile. Under a deny-default
-profile, writes and outbound connections were not: file-write-data,
-file-write-create and network-outbound are all reported as permitted where
-the kernel in fact refuses them. The same checks are answered correctly
-by a profile that allows by default and denies the operation explicitly,
-which suggests the check consults the rules rather than the default,
-but that is a guess and not the measurement.
-
-The reliable way to establish what a profile permits is to attempt the
-operation in a process confined by it and look at the errno, which is what
-this package's own tests do.
-
-path is the path op applies to, or empty for an operation that is not
-filtered by one. It is resolved before the kernel is asked, as a rule in
-a profile is, so that the answer is about the file rather than about the
-spelling: the kernel is given an unresolved path verbatim and answers
-something that reflects neither the policy nor what would happen.
-
-Two limitations are worth knowing, both measured rather than documented by
-Apple:
-
-A path that does not exist is reported as not permitted, whatever the policy
-says, so a check of somewhere a file is about to be created has to name a
-directory that is there. This is the difference between Check and attempting
-the operation, and the reason a test cannot use Check alone.
-
-process-exec cannot be checked against a path at all: the kernel rejects
-it with EINVAL, which is returned here as an error wrapping ErrCheckFailed
-rather than as a denial.
 
 ### Func Exec
 ```go
@@ -427,41 +377,6 @@ rather than when a profile is rendered.
 
 
 
-### Type Operation
-```go
-type Operation string
-```
-Operation names a seatbelt operation, as it is spelled in a profile,
-for use with Check. The set below is not the whole of SBPL's vocabulary,
-just the operations worth asking about from here; Check will pass any name
-through to the kernel.
-
-### Constants
-### OpFileReadData, OpFileReadMeta, OpFileWriteData, OpFileWriteCreate, OpFileWriteUnlink
-```go
-const (
-	OpFileReadData    Operation = "file-read-data"
-	OpFileReadMeta    Operation = "file-read-metadata"
-	OpFileWriteData   Operation = "file-write-data"
-	OpFileWriteCreate Operation = "file-write-create"
-	OpFileWriteUnlink Operation = "file-write-unlink"
-)
-```
-Operations that can be checked against a path.
-
-### OpNetworkOutbound, OpProcessFork, OpSysctlRead
-```go
-const (
-	OpNetworkOutbound Operation = "network-outbound"
-	OpProcessFork     Operation = "process-fork"
-	OpSysctlRead      Operation = "sysctl-read"
-)
-```
-Operations that are checked without a path.
-
-
-
-
 ### Type Path
 ```go
 type Path struct {
@@ -510,8 +425,8 @@ spelling.
 It answers what a set would permit, which is not the same question as
 what the kernel will permit under a rendered profile: a profile grants and
 withholds in several dimensions and the rules interact. Use it to explain
-a policy, not to predict an outcome - Check, and ultimately attempting the
-operation, do that.
+a policy, not to predict an outcome - the only thing that does that is
+attempting the operation in a process the profile has been applied to.
 
 
 ```go

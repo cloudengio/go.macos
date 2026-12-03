@@ -3,12 +3,19 @@
 // license that can be found in the LICENSE file.
 
 // Command cloudeng-seatbelt-helper runs one command under one seatbelt
-// profile. It reads the profile from file descriptor 3, applies it to itself,
+// profile. It reads the profile from a file descriptor, applies it to itself,
 // and then becomes the command.
 //
 // Usage:
 //
-//	cloudeng-seatbelt-helper /absolute/path/to/command [arguments...]   3</profile.sb
+//	cloudeng-seatbelt-helper [flags] /absolute/path/to/command [arguments...]
+//
+//	-profile-fd N    read the profile from this descriptor (default 3)
+//	-path P          exec this program, taking the first argument as its argv[0]
+//
+// So the simplest invocation is:
+//
+//	cloudeng-seatbelt-helper /bin/echo hello   3</profile.sb
 //
 // It exists because a seatbelt profile can only be applied once per process
 // and cannot be changed afterwards, so a policy per command invocation means a
@@ -28,49 +35,90 @@
 // that there is no file for anything to swap between being written and being
 // read, and no copy of the policy in the process arguments of the confined
 // process.
+//
+// The descriptor is a flag rather than a fixed number because a caller may
+// have descriptors of its own to pass on. os/exec assigns ExtraFiles from 3
+// upwards, so a fixed 3 would collide with the caller's first one and the
+// profile would be read from the wrong descriptor; see
+// cloudeng.io/macos/machutils/seatbelt/sbexec, which appends its pipe to
+// whatever the caller already had and says which number it landed on.
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"cloudeng.io/macos/machutils/seatbelt"
 )
 
-// profileFD is the descriptor the profile is read from. It is the first free
-// one after the standard three, which is what os/exec's ExtraFiles assigns.
-const profileFD = 3
+// defaultProfileFD is the descriptor the profile is read from unless another
+// is named. It is the first free one after the standard three, which is what
+// os/exec's ExtraFiles assigns to the first file a caller passes.
+const defaultProfileFD = 3
+
+var (
+	profileFDFlag = flag.Int("profile-fd", defaultProfileFD,
+		"the descriptor the profile is read from")
+	pathFlag = flag.String("path", "",
+		"the program to exec, if it is not the first argument; the first argument is then the command's argv[0]")
+)
 
 func main() {
-	if len(os.Args) < 2 {
-		fail("usage: %v /absolute/path/to/command [arguments...] with the profile on fd %v",
-			filepath.Base(os.Args[0]), profileFD)
+	flag.Parse()
+	argv := flag.Args()
+	if len(argv) == 0 {
+		fail("usage: %v [-profile-fd=N] [-path=P] /absolute/path/to/command [arguments...]",
+			filepath.Base(os.Args[0]))
+	}
+	// Without -path the command names itself, which is the form a caller
+	// writing the invocation by hand would use.
+	path := *pathFlag
+	if path == "" {
+		path = argv[0]
+	}
+	if !filepath.IsAbs(path) {
+		// A relative path cannot be matched against a profile's rules, which
+		// name resolved paths, so it is refused rather than resolved here
+		// against a working directory the policy did not account for.
+		fail("%v: the command must be an absolute path", path)
 	}
 
-	profile := os.NewFile(profileFD, "profile")
+	if *profileFDFlag < 0 {
+		fail("invalid profile descriptor %v", *profileFDFlag)
+	}
+	profile := os.NewFile(uintptr(*profileFDFlag), "profile") //nolint:gosec // a descriptor number, not an integer conversion of untrusted data
+	if profile == nil {
+		fail("invalid profile descriptor %v", *profileFDFlag)
+	}
 	sbpl, err := io.ReadAll(profile)
 	if err != nil {
-		fail("reading the profile from fd %v: %v", profileFD, err)
+		fail("reading the profile from fd %v: %v", *profileFDFlag, err)
 	}
 	if len(sbpl) == 0 {
 		// An empty profile is not a policy that denies everything, it is a
 		// profile that fails to compile, and running the command unconfined
 		// because the policy did not arrive is the one outcome to avoid.
-		fail("the profile on fd %v is empty", profileFD)
+		fail("the profile on fd %v is empty", *profileFDFlag)
 	}
 	// The command does not inherit the descriptor: it has no use for the
 	// policy it is running under, and leaving it open would hand every child
 	// a readable copy of it.
 	if err := profile.Close(); err != nil {
-		fail("closing fd %v: %v", profileFD, err)
+		fail("closing fd %v: %v", *profileFDFlag, err)
 	}
 
-	argv := os.Args[1:]
-	if err := seatbelt.Exec(string(sbpl), argv, os.Environ()); err != nil {
-		fail("%v: %v", argv[0], err)
+	// Applied and exec'd here rather than through seatbelt.Exec because that
+	// takes the program from argv[0], and the point of -path is to let the
+	// command keep the argv[0] its caller chose: os/exec sets it to the name
+	// as written rather than to the resolved path.
+	if err := seatbelt.Apply(string(sbpl)); err != nil {
+		fail("%v: %v", path, err)
 	}
+	fail("%v: %v", path, syscall.Exec(path, argv, os.Environ()))
 }
 
 func fail(format string, args ...any) {

@@ -561,3 +561,22 @@ func TestStdioAncestors(t *testing.T) {
 		t.Errorf("got\n%v\nwant it to contain %v", got, want)
 	}
 }
+
+// TestPathSetCoversUnnormalized verifies that Covers resolves an unnormalized
+// receiver rather than silently returning false for symlinked or trailing-slash
+// entries, and surfaces invalid entries as errors.
+func TestPathSetCoversUnnormalized(t *testing.T) {
+	ok, err := seatbelt.Subtree("/usr/").Covers("/usr")
+	if err != nil || !ok {
+		t.Errorf("Subtree(/usr/).Covers(/usr): got (%v, %v), want (true, nil)", ok, err)
+	}
+	if _, err := seatbelt.Subtree("relative/path").Covers("/usr"); !errors.Is(err, seatbelt.ErrPathNotAbsolute) {
+		t.Errorf("relative receiver: got %v, want %v", err, seatbelt.ErrPathNotAbsolute)
+	}
+	if resolved, err := filepath.EvalSymlinks("/tmp"); err == nil && resolved != "/tmp" {
+		ok, err := seatbelt.Subtree("/tmp/project").Covers("/tmp/project/file")
+		if err != nil || !ok {
+			t.Errorf("unnormalized symlink receiver: got (%v, %v), want (true, nil)", ok, err)
+		}
+	}
+}

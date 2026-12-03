@@ -8,6 +8,7 @@ package policy_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -54,42 +55,51 @@ actions:
         - process('fork', 'stdio')
 `
 	ctx := context.Background()
-	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithExpandMapping(func(k string) string {
-		if k == "PROXY_PORT" {
-			return "9050"
-		}
-		return ""
-	}))
+	// WithBaseline is what a dynamically linked binary needs in order to start
+	// at all. It reads the whole filesystem, which is why the exclusions above
+	// are the part doing the work.
+	// Parsing belongs to the permissions package, expansion included: the
+	// ${PROXY_PORT} above is how a policy names something known only at launch
+	// time.
+	cfg, err := permissions.ParseYAML([]byte(spec), cmdyaml.WithExpandMapping(
+		func(k string) string {
+			if k == "PROXY_PORT" {
+				return "9050"
+			}
+			return ""
+		}))
 	if err != nil {
 		log.Fatal(err)
 	}
-	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), policy.Registry())
+	pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	hostEnv := []string{"PATH=/usr/bin", "HOME=/private/tmp/home", "AWS_SECRET_ACCESS_KEY=secret"}
-	dec, err := pol.CheckAction(ctx, []string{"go", "test", "./..."}, hostEnv)
+	// The form an agent harness supplies: matched as the line was written,
+	// which is what the action patterns above are written against, and run
+	// through a shell the caller names. The package has no constructor for
+	// this, because which shell runs a line changes what the line does and so
+	// what access it needs.
+	inv := policy.Invocation{
+		Match: []string{"go test ./..."},
+		Argv:  []string{"/bin/sh", "-c", "go test ./..."},
+		Env:   hostEnv,
+	}
+	dec, err := pol.Decide(ctx, inv)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println("action:", dec.Action, "allowed:", dec.Allowed)
+	fmt.Println("action:", dec.Action)
+	fmt.Println("argv:", dec.Argv)
 	// The same configuration decides the environment the command gets, so the
 	// credential in the host environment does not reach it either.
 	fmt.Println("env:", dec.Env)
+	fmt.Println("granted:", strings.Join(dec.Granted, " "))
+	fmt.Println("withheld:", strings.Join(dec.Withheld, " "))
 
-	granted, withheld := policy.Describe(dec)
-	fmt.Println("granted:", strings.Join(granted, " "))
-	fmt.Println("withheld:", strings.Join(withheld, " "))
-
-	// Baseline is what a dynamically linked binary needs in order to start at
-	// all. It reads the whole filesystem, which is why the exclusions above
-	// are the part doing the work.
-	profile, err := policy.Compose(seatbelt.Baseline(), dec)
-	if err != nil {
-		log.Fatal(err)
-	}
-	sbpl, err := profile.SBPL()
+	sbpl, err := dec.SBPL()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -102,25 +112,28 @@ actions:
 		}
 	}
 
-	// An action matched by a deny rule is refused before any profile is
-	// considered, and so is a command line no action matches at all.
-	for _, argv := range [][]string{{"git", "push", "origin"}, {"curl", "https://example.com"}} {
-		dec, err := pol.CheckAction(ctx, argv, hostEnv)
-		if err != nil {
-			log.Fatal(err)
-		}
-		fmt.Printf("%v: allowed: %v (%v)\n", argv[0], dec.Allowed, dec.Reason)
+	// A command line matched by a deny rule is refused before any profile is
+	// considered, and so is one no action matches at all. Decide reports both
+	// as ErrNotAllowed rather than returning a profile.
+	for _, line := range []string{"git push origin", "curl https://example.com"} {
+		_, err := pol.Decide(ctx, policy.Invocation{
+			Match: []string{line},
+			Argv:  []string{"/bin/sh", "-c", line},
+			Env:   hostEnv,
+		})
+		fmt.Println(errors.Is(err, policy.ErrNotAllowed), err)
 	}
 
 	// Output:
-	// action: go-test allowed: true
+	// action: go-test
+	// argv: [/bin/sh -c go test ./...]
 	// env: [HOME=/private/tmp/home PATH=/usr/bin]
 	// granted: exec_file('/bin/sh', '/usr/bin/true') write_fs('/private/tmp/project/out') net_connect('127.0.0.1:9050') signal('process-group') process('fork', 'stdio')
 	// withheld: read_fs('/private/tmp/project/.secrets') read_file('/private/tmp/project/.env')
 	// (allow network-outbound (remote tcp "localhost:9050"))
 	// (deny file-read* file-map-executable (literal "/private/tmp/project/.env") (subpath "/private/tmp/project/.secrets"))
-	// git: allowed: false (denied by action "no-push")
-	// curl: allowed: false (no matching allow action)
+	// true the action is not allowed: git push origin: denied by action "no-push"
+	// true the action is not allowed: curl https://example.com: no matching allow action
 }
 
 // ExampleCompose_bound shows a bound limiting what a configuration can grant.

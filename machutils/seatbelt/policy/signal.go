@@ -9,11 +9,10 @@ import (
 	"fmt"
 
 	"cloudeng.io/cmdutil/permissions"
-	"cloudeng.io/cmdutil/registry"
 	"cloudeng.io/macos/machutils/seatbelt"
 )
 
-// SignalPermission is the compiled form of signal, the essential permission
+// signalPermission is the compiled form of signal, the essential permission
 // function governing which processes a command may signal.
 //
 // Every target the function accepts is expressible in a profile, which was
@@ -33,35 +32,28 @@ import (
 // as any, which differs from it only in including this one - so the rule is
 // exact rather than a widening. SBPL's own (target others) is not used: it
 // compiles, and was measured to grant nothing whatsoever.
-type SignalPermission struct {
+type signalPermission struct {
 	target  permissions.SignalTarget
 	signals seatbelt.Signals
 }
 
 // Kind returns permissions.KindSignal.
-func (*SignalPermission) Kind() string { return permissions.KindSignal }
-
-// Target returns the target the permission was written with.
-func (p *SignalPermission) Target() permissions.SignalTarget { return p.target }
-
-// Signals returns the destinations the permission grants, as a profile
-// expresses them.
-func (p *SignalPermission) Signals() seatbelt.Signals { return p.signals }
+func (*signalPermission) Kind() string { return permissions.KindSignal }
 
 // String renders the permission as the expression it was written as.
-func (p *SignalPermission) String() string {
+func (p *signalPermission) String() string {
 	return expr(permissions.FuncSignal, []string{p.target.String()})
 }
 
 // Match reports whether req is a signal the profile this permission
 // contributes to permits.
 //
-// As with [NetPermission.Match] it answers for the profile rather than for the
+// As with [netPermission.Match] it answers for the profile rather than for the
 // target as written, and the two differ in one case: a signal to the process
 // itself is permitted by every profile, so it is reported as permitted even
 // where the target does not name it. Answering by target would report a
 // restriction no profile carries.
-func (p *SignalPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *signalPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(permissions.SignalRequest)
 	if !ok {
 		return false, "", nil
@@ -72,7 +64,7 @@ func (p *SignalPermission) Match(_ context.Context, req permissions.Request) (bo
 	return false, "", nil
 }
 
-func (p *SignalPermission) grant(prof *seatbelt.Profile) {
+func (p *signalPermission) grant(prof *seatbelt.Profile) {
 	// Widened rather than assigned, so that two signal expressions in one
 	// action compose the way two rules always do.
 	prof.Signal = max(prof.Signal, p.signals)
@@ -81,13 +73,16 @@ func (p *SignalPermission) grant(prof *seatbelt.Profile) {
 // withhold reports that signals cannot be withheld. A profile has no way to
 // permit signalling one class of process while withholding another from it:
 // the classes overlap, and the rules are additive.
-func (p *SignalPermission) withhold(*seatbelt.Profile) error {
+func (p *signalPermission) withhold(*seatbelt.Profile) error {
 	return fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
 // newSignal compiles signal, which takes exactly one target.
-func newSignal(_ context.Context, args ...any) (*SignalPermission, error) {
-	raw := registry.ConvertAnyArgs[string](args...)
+func newSignal(_ context.Context, args ...any) (*signalPermission, error) {
+	raw, err := stringArgs(permissions.FuncSignal, args)
+	if err != nil {
+		return nil, err
+	}
 	if len(raw) != 1 {
 		return nil, fmt.Errorf("%v takes exactly one target, got %v",
 			permissions.FuncSignal, len(raw))
@@ -103,5 +98,5 @@ func newSignal(_ context.Context, args ...any) (*SignalPermission, error) {
 	case permissions.SignalOthers, permissions.SignalAny:
 		signals = seatbelt.AllSignals
 	}
-	return &SignalPermission{target: target, signals: signals}, nil
+	return &signalPermission{target: target, signals: signals}, nil
 }

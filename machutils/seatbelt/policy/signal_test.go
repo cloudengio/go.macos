@@ -204,6 +204,7 @@ func TestSignalRejected(t *testing.T) {
 		{"unknown target", []any{"children"}, permissions.ErrInvalidSignalTarget},
 		{"no target", nil, nil},
 		{"two targets", []any{"self", "others"}, nil},
+		{"non-string target", []any{123}, nil},
 	} {
 		_, err := factory(ctx, tc.args...)
 		if err == nil {

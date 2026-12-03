@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -288,81 +287,6 @@ func TestApplyIsOneShot(t *testing.T) {
 	}
 }
 
-// TestCheck verifies that the kernel can be asked whether an operation is
-// permitted without attempting it, for the cases where its answer can be
-// relied upon: reads, and operations that take no path.
-func TestCheck(t *testing.T) {
-	dir := t.TempDir()
-	readable := filepath.Join(dir, "readable")
-	if err := os.WriteFile(readable, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := inProcess()
-	p.Read.Allow = seatbelt.Subtree(dir)
-	profile := profileFile(t, p)
-
-	for _, tc := range []struct {
-		name  string
-		check string
-		want  string
-	}{
-		{"a readable path", "file-read-data:" + readable, "ok"},
-		{"a path outside the readable subtree", "file-read-data:/etc/hosts", "ok-denied"},
-		// The policy permits reads of the whole subtree, but the path does
-		// not exist, and a check of one is answered as a denial regardless.
-		{"a readable path that does not exist", "file-read-data:" + filepath.Join(dir, "new"), "ok-denied"},
-	} {
-		want := tc.want
-		if want == "ok-denied" {
-			want = "EPERM"
-		}
-		if got := outcome(t, profile, "-check", tc.check); got != want {
-			t.Errorf("%v: %v: got %v, want %v", tc.name, tc.check, got, want)
-		}
-	}
-}
-
-// TestCheckIsUnreliable records the cases where Check cannot be trusted under
-// a deny-default profile: a write to a path the policy does not cover, and an
-// outbound connection, are both reported as permitted and then refused. The
-// test exists so that the divergence is noticed if a release changes it, since
-// the documentation on Check turns on this being so.
-func TestCheckIsUnreliable(t *testing.T) {
-	dir := t.TempDir()
-	allowed := filepath.Join(dir, "allowed")
-	if err := os.Mkdir(allowed, 0700); err != nil {
-		t.Fatal(err)
-	}
-	outside := filepath.Join(dir, "outside")
-	if err := os.WriteFile(outside, []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	p := inProcess()
-	p.Write.Allow = seatbelt.Subtree(allowed)
-	profile := profileFile(t, p)
-
-	if got, want := outcome(t, profile, "-write", outside), "EPERM"; got != want {
-		t.Fatalf("writing outside the writable subtree: got %v, want %v", got, want)
-	}
-	if got, want := outcome(t, profile, "-check", "file-write-data:"+outside), "ok"; got != want {
-		t.Errorf("checking the same write: got %v, want %v. Check may now be "+
-			"reliable for writes, in which case its documentation and that of "+
-			"this test are out of date", got, want)
-	}
-
-	// The profile grants no loopback port, so nothing outbound is permitted,
-	// and a connection attempt confirms it.
-	port := unusedPort(t)
-	if got, want := outcome(t, profile, "-connect", fmt.Sprintf("127.0.0.1:%v", port)), "EPERM"; got != want {
-		t.Fatalf("connecting under a profile granting no network: got %v, want %v", got, want)
-	}
-	if got, want := outcome(t, profile, "-check", "network-outbound:"), "ok"; got != want {
-		t.Errorf("checking an outbound connection: got %v, want %v. See above", got, want)
-	}
-}
-
 // TestExec runs a command under a profile, which is the case the whole package
 // is for: the policy is applied by the process that is about to become the
 // command, because afterwards it cannot be.
@@ -475,19 +399,11 @@ func TestExecDeniedEntirely(t *testing.T) {
 	}
 }
 
-// TestValidation verifies preflight validation errors in Apply and Check before
-// reaching libsandbox.
+// TestValidation verifies the preflight validation Apply does before reaching
+// libsandbox.
 func TestValidation(t *testing.T) {
 	if err := seatbelt.Apply("(version 1)\x00(deny default)"); !errors.Is(err, seatbelt.ErrApplyFailed) {
 		t.Errorf("Apply with NUL byte: got %v, want %v", err, seatbelt.ErrApplyFailed)
-	}
-	for _, pid := range []int{-1, math.MaxInt32 + 1} {
-		if _, err := seatbelt.Check(pid, seatbelt.OpSysctlRead, ""); !errors.Is(err, seatbelt.ErrCheckFailed) {
-			t.Errorf("Check with pid %v: got %v, want %v", pid, err, seatbelt.ErrCheckFailed)
-		}
-	}
-	if _, err := seatbelt.Check(0, seatbelt.Operation("sysctl-read\x00"), ""); !errors.Is(err, seatbelt.ErrCheckFailed) {
-		t.Errorf("Check with NUL op: got %v, want %v", err, seatbelt.ErrCheckFailed)
 	}
 }
 

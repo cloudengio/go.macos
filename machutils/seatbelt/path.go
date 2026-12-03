@@ -27,6 +27,10 @@ type Path struct {
 	// traverse the links on the way, which is a separate grant. See resolve
 	// and Profile.ancestorFilters.
 	given []string
+
+	// normalized records that Path came from Normalize, so Covers can skip
+	// re-resolving an already normalized PathSet.
+	normalized bool
 }
 
 // PathSet is a set of filesystem filters. The zero value grants nothing, which
@@ -143,7 +147,7 @@ func (s PathSet) Normalize() (PathSet, error) {
 		if path != cleaned && !slices.Contains(given, cleaned) {
 			given = append(given, cleaned)
 		}
-		resolved = append(resolved, Path{Path: path, Subtree: p.Subtree, given: given})
+		resolved = append(resolved, Path{Path: path, Subtree: p.Subtree, given: given, normalized: true})
 	}
 	return resolved.reduce(), nil
 }
@@ -258,12 +262,21 @@ func (s PathSet) intersect(t PathSet) PathSet {
 // It answers what a set would permit, which is not the same question as what
 // the kernel will permit under a rendered profile: a profile grants and
 // withholds in several dimensions and the rules interact. Use it to explain a
-// policy, not to predict an outcome - Check, and ultimately attempting the
-// operation, do that.
+// policy, not to predict an outcome - the only thing that does that is
+// attempting the operation in a process the profile has been applied to.
 func (s PathSet) Covers(path string) (bool, error) {
 	resolved, err := resolve(path)
 	if err != nil {
 		return false, err
+	}
+	for _, p := range s {
+		if !p.normalized {
+			var err error
+			if s, err = s.Normalize(); err != nil {
+				return false, err
+			}
+			break
+		}
 	}
 	target := Path{Path: resolved}
 	for _, p := range s {

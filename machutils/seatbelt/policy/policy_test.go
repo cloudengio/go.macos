@@ -389,3 +389,28 @@ actions:
 		t.Errorf("withheld: got %v, want %v", withheld, want)
 	}
 }
+
+// TestRegistryRejectsNonStringArgs verifies that calling registered factories
+// directly with non-string arguments returns an error instead of silently
+// dropping them.
+func TestRegistryRejectsNonStringArgs(t *testing.T) {
+	ctx := context.Background()
+	reg := policy.Registry()
+	for _, tc := range []struct {
+		name string
+		args []any
+	}{
+		{permissions.FuncReadFS, []any{"/tmp", 123}},
+		{permissions.FuncNetConnect, []any{"127.0.0.1:8080", 9050}},
+		{"mach_lookup", []any{"com.apple.a", 123}},
+		{"process", []any{"fork", true}},
+	} {
+		factory := reg.Get(tc.name)
+		if factory == nil {
+			t.Fatalf("%v is not registered", tc.name)
+		}
+		if _, err := factory(ctx, tc.args...); err == nil || !strings.Contains(err.Error(), "must be a string") {
+			t.Errorf("%v(%v): got %v, want 'must be a string' error", tc.name, tc.args, err)
+		}
+	}
+}

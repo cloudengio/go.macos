@@ -17,8 +17,3 @@ func Apply(_ string) error {
 func Exec(_ string, _, _ []string) error {
 	return ErrUnsupportedPlatform
 }
-
-// Check returns an error on platforms that have no seatbelt.
-func Check(_ int, _ Operation, _ string) (bool, error) {
-	return false, ErrUnsupportedPlatform
-}

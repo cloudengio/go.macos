@@ -270,6 +270,13 @@ func ExampleExec() {
 // policy decisions belong. It has no output because it depends on a built
 // helper binary and on the directories a real policy would name.
 //
+// It is written out longhand to show what the mechanism is, not because a
+// caller should write it. cloudeng.io/macos/machutils/seatbelt/sbexec does all
+// of this for an [os/exec.Cmd], without a second binary - it re-execs the
+// calling program - and does the parts this leaves out, such as writing the
+// profile without deadlocking on one larger than the pipe buffer, and not
+// disturbing descriptors the caller passed in ExtraFiles itself.
+//
 // The process doing this must not itself be confined. It is not a privilege it
 // holds so much as the absence of one it cannot regain: it has to be able to
 // spawn a process that applies a profile, and a confined process cannot, since
@@ -297,8 +304,9 @@ func Example_broker() {
 		log.Fatal(err)
 	}
 
-	// The helper reads the profile from the first descriptor after the
-	// standard three, which is what ExtraFiles assigns.
+	// The helper's -profile-fd defaults to 3, the first descriptor after the
+	// standard three, which is what ExtraFiles assigns here. A caller passing
+	// descriptors of its own names the number instead.
 	cmd := exec.Command("cloudeng-seatbelt-helper", //nolint:gosec // the command is a literal
 		"/bin/sh", "-c", ": > /private/tmp/project/out/w")
 	cmd.ExtraFiles = []*os.File{read}

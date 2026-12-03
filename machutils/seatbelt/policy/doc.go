@@ -9,8 +9,47 @@
 //
 // A config names actions and the permissions each one is granted. The
 // permission functions registered here describe a
-// [cloudeng.io/macos/machutils/seatbelt.Profile], and [Compose] turns the
-// [permissions.Decision] for a matched action into one.
+// [cloudeng.io/macos/machutils/seatbelt.Profile].
+//
+// [Policy] is the whole of the intended use: a compiled configuration that
+// answers, for one command line, what profile it should run under. [Compile]
+// builds one from a configuration the permissions package has already parsed.
+//
+//	cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
+//		cmdyaml.WithExpandMapping(os.Getenv))
+//	pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+//
+//	dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))
+//	// dec.Profile is composed and checked; dec.Argv and dec.Env are what to run.
+//
+// Reading a configuration is left where it already works: the permissions
+// package parses both dialects, from files or bytes, and expands ${NAME} as it
+// reads, which is how a policy names something known only at launch time. The
+// options here are the ones that pertain to building a policy from a parsed
+// configuration - the base, the bound, and any extra registries.
+//
+// [Policy.Decide] matches the action, refuses a command the configuration
+// denies, composes the profile onto a base, clamps it by a bound, and checks
+// that the result permits executing the command - that last one because a
+// profile which does not aborts the command during exec, before it can produce
+// any output, with nothing anywhere to say what was refused.
+//
+// [Registry], [Profile], [Compose] and [Describe] are the pieces it is built
+// from, for a caller that already holds a [permissions.Decision] from
+// elsewhere. A caller starting from a configuration file wants Policy.
+//
+// This package stops at the profile. Applying one to a command is
+// [cloudeng.io/macos/machutils/seatbelt/sbexec]:
+//
+//	sbpl, err := dec.SBPL()
+//	cmd := exec.Command(dec.Argv[0], dec.Argv[1:]...)
+//	cmd.Env = dec.Env
+//	err = sbexec.Run(sbpl, cmd)
+//
+// Using dec.Env rather than the caller's own environment is not optional
+// bookkeeping. One configuration governs both the kernel policy and the
+// environment, so a credential the policy excluded reaches the command anyway
+// if the environment is taken from somewhere else.
 //
 // Most of them are the essential vocabulary every implementation of
 // [permissions.Config] must provide, and mean here what they mean anywhere:
@@ -23,8 +62,8 @@
 // anything else is an error rather than something quietly narrowed.
 //
 // Every target signal accepts is expressible, which was measured rather than
-// assumed; [SignalPermission] documents the mapping and the two cases where it
-// is not one to one. Signals to the command's own process are permitted by
+// assumed; signal.go documents the mapping and the two cases where it is not
+// one to one. Signals to the command's own process are permitted by
 // every profile, because the kernel does not gate them and no filter
 // withholds them.
 //
@@ -50,7 +89,7 @@
 // restrictions accumulate through every part of a [seatbelt.Composition] and
 // nothing composes them away.
 //
-// A bound limits what any match can grant. [Compose] passes it to
+// A bound limits what any match can grant. [WithBound] passes it to
 // [seatbelt.Composition] as a bound, which cannot widen anything, so the worst
 // a mismatched action can do is bounded by something written once rather than
 // by the pattern that matched.
@@ -63,5 +102,6 @@
 // dimensions cannot - a profile has no way to withhold one Mach service while
 // granting the rest, or one port, or one class of signal target - so
 // !mach_lookup(...), !net_connect(...), !signal(...) and !process(...) are
-// refused by [Compose] rather than accepted and silently ignored.
+// refused when the decision is turned into a profile rather than accepted and
+// silently ignored; see [ErrCannotWithhold].
 package policy

@@ -36,9 +36,20 @@ var (
 	// one of those listed by Capabilities.
 	ErrUnknownCapability = errors.New("unknown process capability")
 
-	// ErrNotAllowed is returned by Compose for a decision that was not
-	// allowed, since there is no profile for a command that is not permitted
-	// to run. A caller that treats a denial as a profile would run the command
-	// confined rather than not at all.
+	// ErrNotAllowed is returned by Profile and Policy.Decide for a decision
+	// that was not allowed, since there is no profile for a command that is not
+	// permitted to run. A caller that treats a denial as a profile would run
+	// the command confined rather than not at all.
 	ErrNotAllowed = errors.New("the action is not allowed")
+
+	// ErrCannotExec is returned by Policy.Decide when the composed profile
+	// would not permit executing the command it is for.
+	//
+	// It is checked before the command is started because of how badly the
+	// alternative fails: a profile that does not permit executing the command
+	// aborts it during exec, before it can produce any output, with nothing
+	// anywhere to say what was refused. Answering while there is still
+	// somewhere to print the answer is the difference between a diagnosable
+	// failure and a silent one.
+	ErrCannotExec = errors.New("the profile does not permit executing the command")
 )

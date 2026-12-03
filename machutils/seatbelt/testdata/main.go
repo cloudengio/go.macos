@@ -24,7 +24,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"strings"
 	"syscall"
 
 	"cloudeng.io/macos/machutils/seatbelt"
@@ -37,7 +36,6 @@ var (
 	connectFlag    = flag.String("connect", "", "make a TCP connection to this host:port")
 	resolveFlag    = flag.String("resolve", "", "resolve this hostname")
 	applyAgainFlag = flag.String("apply-again", "", "apply a second profile from this file")
-	checkFlag      = flag.String("check", "", "check <operation>:<path>, with an empty path for an unfiltered check")
 	signalFlag     = flag.String("signal", "", "signal a process: self, group (a child in this process group), newgroup (a child in a group of its own) or outsider (the parent)")
 	execFlag       = flag.Bool("exec", false, "apply the profile and exec the remaining arguments")
 )
@@ -82,8 +80,6 @@ func operation() (func() error, error) {
 		return resolve, nil
 	case *applyAgainFlag != "":
 		return applyAgain, nil
-	case *checkFlag != "":
-		return check, nil
 	case *signalFlag != "":
 		return signal, nil
 	}
@@ -177,18 +173,6 @@ func signal() error {
 		return syscall.Kill(child.Process.Pid, syscall.SIGCONT)
 	}
 	return fmt.Errorf("unknown signal target %q", *signalFlag)
-}
-
-func check() error {
-	op, path, _ := strings.Cut(*checkFlag, ":")
-	allowed, err := seatbelt.Check(0, seatbelt.Operation(op), path)
-	if err != nil {
-		return err
-	}
-	if !allowed {
-		return syscall.EPERM
-	}
-	return nil
 }
 
 // outcome renders the result of an operation as the name of the errno it

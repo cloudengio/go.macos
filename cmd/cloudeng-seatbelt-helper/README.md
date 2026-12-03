@@ -1,13 +1,20 @@
 # [cloudeng.io/macos/cmd/cloudeng-seatbelt-helper](https://pkg.go.dev/cloudeng.io/macos/cmd/cloudeng-seatbelt-helper?tab=doc)
 
 
-Command `cloudeng-seatbelt-helper` runs one command under one seatbelt profile.
-It reads the profile from file descriptor 3, applies it to itself, and then
-becomes the command.
+Command `cloudeng-seatbelt-helper` runs one command under one seatbelt
+profile. It reads the profile from a file descriptor, applies it to itself,
+and then becomes the command.
 
 # Usage
 
-    `cloudeng-seatbelt-helper` /absolute/path/to/command [arguments...]   3</profile.sb
+    `cloudeng-seatbelt-helper` [flags] /absolute/path/to/command [arguments...]
+
+    -profile-fd N    read the profile from this descriptor (default 3)
+    -path P          exec this program, taking the first argument as its argv[0]
+
+So the simplest invocation is:
+
+    `cloudeng-seatbelt-helper` /bin/echo hello   3</profile.sb
 
 It exists because a seatbelt profile can only be applied once per process
 and cannot be changed afterwards, so a policy per command invocation means
@@ -27,5 +34,12 @@ The profile arrives on a descriptor rather than as a path or an argument so
 that there is no file for anything to swap between being written and being
 read, and no copy of the policy in the process arguments of the confined
 process.
+
+The descriptor is a flag rather than a fixed number because a caller
+may have descriptors of its own to pass on. os/exec assigns ExtraFiles
+from 3 upwards, so a fixed 3 would collide with the caller's first
+one and the profile would be read from the wrong descriptor; see
+cloudeng.io/macos/machutils/seatbelt/sbexec, which appends its pipe to
+whatever the caller already had and says which number it landed on.
 
 

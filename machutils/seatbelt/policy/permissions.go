@@ -57,10 +57,10 @@ type contributor interface {
 	withhold(p *seatbelt.Profile) error
 }
 
-// FilePermission is the compiled form of the filesystem permission functions
+// filePermission is the compiled form of the filesystem permission functions
 // named by permissions.FileFuncs: a set of paths in one of the three
 // filesystem dimensions.
-type FilePermission struct {
+type filePermission struct {
 	op    string
 	fn    string
 	args  []string
@@ -70,16 +70,13 @@ type FilePermission struct {
 // Kind returns the kind of filesystem access this permission governs, which is
 // one of permissions.KindFileRead, permissions.KindFileWrite or
 // permissions.KindFileExec.
-func (p *FilePermission) Kind() string { return p.op }
-
-// Paths returns the normalized paths the permission names.
-func (p *FilePermission) Paths() seatbelt.PathSet { return slices.Clone(p.paths) }
+func (p *filePermission) Kind() string { return p.op }
 
 // String renders the permission as the expression it was written as.
-func (p *FilePermission) String() string { return expr(p.fn, p.args) }
+func (p *filePermission) String() string { return expr(p.fn, p.args) }
 
 // Match reports whether req names a path this permission covers.
-func (p *FilePermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *filePermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(permissions.FileRequest)
 	if !ok || r.Op != p.op {
 		return false, "", nil
@@ -95,7 +92,7 @@ func (p *FilePermission) Match(_ context.Context, req permissions.Request) (bool
 // and withholding differ only in which of its two sets they add to, which is
 // what makes a withheld path expressible in the same vocabulary as a granted
 // one.
-func (p *FilePermission) dimension(prof *seatbelt.Profile) *seatbelt.Access {
+func (p *filePermission) dimension(prof *seatbelt.Profile) *seatbelt.Access {
 	switch p.op {
 	case permissions.KindFileRead:
 		return &prof.Read
@@ -107,33 +104,30 @@ func (p *FilePermission) dimension(prof *seatbelt.Profile) *seatbelt.Access {
 	return nil
 }
 
-func (p *FilePermission) grant(prof *seatbelt.Profile) {
+func (p *filePermission) grant(prof *seatbelt.Profile) {
 	if access := p.dimension(prof); access != nil {
 		access.Allow = append(access.Allow, p.paths...)
 	}
 }
 
-func (p *FilePermission) withhold(prof *seatbelt.Profile) error {
+func (p *filePermission) withhold(prof *seatbelt.Profile) error {
 	if access := p.dimension(prof); access != nil {
 		access.Deny = append(access.Deny, p.paths...)
 	}
 	return nil
 }
 
-// MachPermission is the compiled form of mach_lookup.
-type MachPermission struct{ names []string }
+// machPermission is the compiled form of mach_lookup.
+type machPermission struct{ names []string }
 
 // Kind returns KindMach.
-func (*MachPermission) Kind() string { return KindMach }
-
-// Names returns the Mach service names the permission grants.
-func (p *MachPermission) Names() []string { return slices.Clone(p.names) }
+func (*machPermission) Kind() string { return KindMach }
 
 // String renders the permission as the expression it was written as.
-func (p *MachPermission) String() string { return expr("mach_lookup", p.names) }
+func (p *machPermission) String() string { return expr("mach_lookup", p.names) }
 
 // Match reports whether req names one of the permitted services.
-func (p *MachPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *machPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(MachRequest)
 	if !ok || !slices.Contains(p.names, r.Name) {
 		return false, "", nil
@@ -141,15 +135,15 @@ func (p *MachPermission) Match(_ context.Context, req permissions.Request) (bool
 	return true, p.String(), nil
 }
 
-func (p *MachPermission) grant(prof *seatbelt.Profile) {
+func (p *machPermission) grant(prof *seatbelt.Profile) {
 	prof.MachLookup.Names = append(prof.MachLookup.Names, p.names...)
 }
 
-func (p *MachPermission) withhold(*seatbelt.Profile) error {
+func (p *machPermission) withhold(*seatbelt.Profile) error {
 	return fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-// NetPermission is the compiled form of net_connect, the essential outbound
+// netPermission is the compiled form of net_connect, the essential outbound
 // network function.
 //
 // What it can enforce is narrower than what the function can say, and the
@@ -160,23 +154,16 @@ func (p *MachPermission) withhold(*seatbelt.Profile) error {
 // every port is rejected by newNetConnect, so a configuration either describes
 // something this implementation enforces as written or says plainly that it
 // does not.
-type NetPermission struct {
+type netPermission struct {
 	targets   []permissions.NetTarget
 	endpoints []seatbelt.Endpoint
 }
 
 // Kind returns permissions.KindNetConnect.
-func (*NetPermission) Kind() string { return permissions.KindNetConnect }
-
-// Targets returns the connections the permission grants.
-func (p *NetPermission) Targets() []permissions.NetTarget { return slices.Clone(p.targets) }
-
-// Endpoints returns the destinations the permission grants, as a profile
-// expresses them.
-func (p *NetPermission) Endpoints() []seatbelt.Endpoint { return slices.Clone(p.endpoints) }
+func (*netPermission) Kind() string { return permissions.KindNetConnect }
 
 // String renders the permission as the expression it was written as.
-func (p *NetPermission) String() string {
+func (p *netPermission) String() string {
 	args := make([]string, len(p.targets))
 	for i, t := range p.targets {
 		args[i] = t.String()
@@ -194,12 +181,12 @@ func (p *NetPermission) String() string {
 // address covers a connection to the same port by name, and the other way
 // round, because that is what the kernel will do. Answering by target instead
 // would report a restriction the profile does not carry.
-func (p *NetPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *netPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(permissions.NetRequest)
 	if !ok {
 		return false, "", nil
 	}
-	if r.Network == permissions.NetUDP {
+	if r.Network != "" && r.Network != permissions.NetTCP {
 		return false, "", nil
 	}
 	if !(permissions.NetTarget{Host: r.Host}).IsLoopback() {
@@ -213,11 +200,11 @@ func (p *NetPermission) Match(_ context.Context, req permissions.Request) (bool,
 	return false, "", nil
 }
 
-func (p *NetPermission) grant(prof *seatbelt.Profile) {
+func (p *netPermission) grant(prof *seatbelt.Profile) {
 	prof.Outbound = append(prof.Outbound, p.endpoints...)
 }
 
-func (p *NetPermission) withhold(*seatbelt.Profile) error {
+func (p *netPermission) withhold(*seatbelt.Profile) error {
 	return fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
@@ -231,7 +218,7 @@ func (p *NetPermission) withhold(*seatbelt.Profile) error {
 //
 // Signalling is not among them. It is governed by the essential signal
 // function, which names the processes a command may signal rather than
-// granting the operation outright; see [SignalPermission]. Two ways to say the
+// granting the operation outright; see [signalPermission]. Two ways to say the
 // same thing would differ the moment one of them gained a target.
 const (
 	CapFork         = "fork"
@@ -249,20 +236,17 @@ func Capabilities() []string {
 	}
 }
 
-// ProcessPermission is the compiled form of process.
-type ProcessPermission struct{ caps []string }
+// processPermission is the compiled form of process.
+type processPermission struct{ caps []string }
 
 // Kind returns KindProcess.
-func (*ProcessPermission) Kind() string { return KindProcess }
-
-// Capabilities returns the capabilities the permission grants.
-func (p *ProcessPermission) Capabilities() []string { return slices.Clone(p.caps) }
+func (*processPermission) Kind() string { return KindProcess }
 
 // String renders the permission as the expression it was written as.
-func (p *ProcessPermission) String() string { return expr("process", p.caps) }
+func (p *processPermission) String() string { return expr("process", p.caps) }
 
 // Match reports whether req names one of the permitted capabilities.
-func (p *ProcessPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+func (p *processPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(ProcessRequest)
 	if !ok || !slices.Contains(p.caps, r.Capability) {
 		return false, "", nil
@@ -270,7 +254,7 @@ func (p *ProcessPermission) Match(_ context.Context, req permissions.Request) (b
 	return true, p.String(), nil
 }
 
-func (p *ProcessPermission) grant(prof *seatbelt.Profile) {
+func (p *processPermission) grant(prof *seatbelt.Profile) {
 	for _, c := range p.caps {
 		switch c {
 		case CapFork:
@@ -287,7 +271,7 @@ func (p *ProcessPermission) grant(prof *seatbelt.Profile) {
 	}
 }
 
-func (p *ProcessPermission) withhold(*seatbelt.Profile) error {
+func (p *processPermission) withhold(*seatbelt.Profile) error {
 	return fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
@@ -302,13 +286,29 @@ func expr(fn string, args []string) string {
 	return fn + "(" + strings.Join(quoted, ", ") + ")"
 }
 
+// stringArgs validates that every argument is a string and returns them.
+func stringArgs(fn string, args []any) ([]string, error) {
+	out := make([]string, len(args))
+	for i, a := range args {
+		s, ok := a.(string)
+		if !ok {
+			return nil, fmt.Errorf("%v: argument %d must be a string, got %T", fn, i+1, a)
+		}
+		out[i] = s
+	}
+	return out, nil
+}
+
 // fileFactory returns a factory for one of the canonical filesystem
 // permission functions. Paths are normalized as they are compiled, so a path
 // that cannot appear in a profile is an error in the configuration rather than
 // a failure when the command is run.
-func fileFactory(f permissions.EssentialFunc) registry.New[*FilePermission] {
-	return func(_ context.Context, args ...any) (*FilePermission, error) {
-		paths := registry.ConvertAnyArgs[string](args...)
+func fileFactory(f permissions.EssentialFunc) registry.New[*filePermission] {
+	return func(_ context.Context, args ...any) (*filePermission, error) {
+		paths, err := stringArgs(f.Name, args)
+		if err != nil {
+			return nil, err
+		}
 		if len(paths) == 0 {
 			return nil, fmt.Errorf("%v: %w", f.Name, ErrNoPaths)
 		}
@@ -320,12 +320,15 @@ func fileFactory(f permissions.EssentialFunc) registry.New[*FilePermission] {
 		if err != nil {
 			return nil, fmt.Errorf("%v: %w", f.Name, err)
 		}
-		return &FilePermission{op: f.Kind, fn: f.Name, args: paths, paths: normalized}, nil
+		return &filePermission{op: f.Kind, fn: f.Name, args: paths, paths: normalized}, nil
 	}
 }
 
-func newMach(_ context.Context, args ...any) (*MachPermission, error) {
-	names := registry.ConvertAnyArgs[string](args...)
+func newMach(_ context.Context, args ...any) (*machPermission, error) {
+	names, err := stringArgs("mach_lookup", args)
+	if err != nil {
+		return nil, err
+	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("mach_lookup requires at least one service name")
 	}
@@ -335,7 +338,7 @@ func newMach(_ context.Context, args ...any) (*MachPermission, error) {
 	if err := (seatbelt.MachSet{Names: names}).Validate(); err != nil {
 		return nil, fmt.Errorf("mach_lookup: %w", err)
 	}
-	return &MachPermission{names: names}, nil
+	return &machPermission{names: names}, nil
 }
 
 // newNetConnect compiles net_connect, accepting only what a profile can
@@ -345,12 +348,15 @@ func newMach(_ context.Context, args ...any) (*MachPermission, error) {
 // has no reading that is safe to assume - narrowing it would confine less than
 // the configuration says, widening it would grant more - so it is an error in
 // the configuration, named as such when the configuration is compiled.
-func newNetConnect(_ context.Context, args ...any) (*NetPermission, error) {
-	raw := registry.ConvertAnyArgs[string](args...)
+func newNetConnect(_ context.Context, args ...any) (*netPermission, error) {
+	raw, err := stringArgs(permissions.FuncNetConnect, args)
+	if err != nil {
+		return nil, err
+	}
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("%v requires at least one target", permissions.FuncNetConnect)
 	}
-	p := &NetPermission{}
+	p := &netPermission{}
 	for _, s := range raw {
 		t, err := permissions.ParseNetTarget(s)
 		if err != nil {
@@ -380,8 +386,11 @@ func newNetConnect(_ context.Context, args ...any) (*NetPermission, error) {
 	return p, nil
 }
 
-func newProcess(_ context.Context, args ...any) (*ProcessPermission, error) {
-	caps := registry.ConvertAnyArgs[string](args...)
+func newProcess(_ context.Context, args ...any) (*processPermission, error) {
+	caps, err := stringArgs("process", args)
+	if err != nil {
+		return nil, err
+	}
 	if len(caps) == 0 {
 		return nil, fmt.Errorf("process requires at least one of %v",
 			strings.Join(Capabilities(), ", "))
@@ -395,7 +404,7 @@ func newProcess(_ context.Context, args ...any) (*ProcessPermission, error) {
 				ErrUnknownCapability, c, strings.Join(Capabilities(), ", "))
 		}
 	}
-	return &ProcessPermission{caps: caps}, nil
+	return &processPermission{caps: caps}, nil
 }
 
 // Registry returns a permissions registry holding the seatbelt permission

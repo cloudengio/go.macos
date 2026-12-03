@@ -42,18 +42,12 @@ var ErrNoCommand = errors.New("no absolute path to a command to execute")
 // even if it would narrow rather than widen the policy.
 var ErrApplyFailed = errors.New("failed to apply the seatbelt profile")
 
-// ErrCheckFailed is returned when a policy check cannot be made, as opposed to
-// being made and reporting that the operation is not permitted. Checking
-// process-exec against a path is one such case: the kernel rejects it with
-// EINVAL.
-var ErrCheckFailed = errors.New("the seatbelt policy check could not be made")
+// ErrCgoDisabled is returned when a profile is applied in an environment where
+// cgo is disabled. The sandbox is reached through libsandbox, for which no
+// syscall wrapper is available.
+var ErrCgoDisabled = errors.New("cgo is required to apply a seatbelt profile")
 
-// ErrCgoDisabled is returned when a profile is applied or checked in an
-// environment where cgo is disabled. The sandbox is reached through libsandbox,
-// for which no syscall wrapper is available.
-var ErrCgoDisabled = errors.New("cgo is required to apply or check a seatbelt profile")
-
-// ErrUnsupportedPlatform is returned when a profile is applied or checked on a
-// platform that has no seatbelt. Profiles can still be built and rendered
-// anywhere, which is what allows them to be unit tested off a macOS host.
+// ErrUnsupportedPlatform is returned when a profile is applied on a platform
+// that has no seatbelt. Profiles can still be built and rendered anywhere,
+// which is what allows them to be unit tested off a macOS host.
 var ErrUnsupportedPlatform = errors.New("seatbelt profiles can only be applied on macOS")

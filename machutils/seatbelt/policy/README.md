@@ -11,8 +11,47 @@ through the same registry as every other permission a command is given.
 
 A config names actions and the permissions each one is granted.
 The permission functions registered here describe a
-cloudeng.io/macos/machutils/seatbelt.Profile, and [Compose] turns the
-[permissions.Decision] for a matched action into one.
+cloudeng.io/macos/machutils/seatbelt.Profile.
+
+[Policy] is the whole of the intended use: a compiled configuration that
+answers, for one command line, what profile it should run under. [Compile]
+builds one from a configuration the permissions package has already parsed.
+
+    cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
+    	cmdyaml.WithExpandMapping(os.Getenv))
+    pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+
+    dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))
+    // dec.Profile is composed and checked; dec.Argv and dec.Env are what to run.
+
+Reading a configuration is left where it already works: the permissions
+package parses both dialects, from files or bytes, and expands ${NAME} as
+it reads, which is how a policy names something known only at launch time.
+The options here are the ones that pertain to building a policy from a
+parsed configuration - the base, the bound, and any extra registries.
+
+[Policy.Decide] matches the action, refuses a command the configuration
+denies, composes the profile onto a base, clamps it by a bound, and checks
+that the result permits executing the command - that last one because a
+profile which does not aborts the command during exec, before it can produce
+any output, with nothing anywhere to say what was refused.
+
+[Registry], [Profile], [Compose] and [Describe] are the pieces it is
+built from, for a caller that already holds a [permissions.Decision] from
+elsewhere. A caller starting from a configuration file wants Policy.
+
+This package stops at the profile. Applying one to a command is
+cloudeng.io/macos/machutils/seatbelt/sbexec:
+
+    sbpl, err := dec.SBPL()
+    cmd := exec.Command(dec.Argv[0], dec.Argv[1:]...)
+    cmd.Env = dec.Env
+    err = sbexec.Run(sbpl, cmd)
+
+Using dec.Env rather than the caller's own environment is not optional
+bookkeeping. One configuration governs both the kernel policy and the
+environment, so a credential the policy excluded reaches the command anyway
+if the environment is taken from somewhere else.
 
 Most of them are the essential vocabulary every implementation of
 [permissions.Config] must provide, and mean here what they mean anywhere:
@@ -25,10 +64,9 @@ which is what running a command against a local proxy needs, and a target
 naming anything else is an error rather than something quietly narrowed.
 
 Every target signal accepts is expressible, which was measured rather than
-assumed; [SignalPermission] documents the mapping and the two cases where
-it is not one to one. Signals to the command's own process are permitted by
-every profile, because the kernel does not gate them and no filter withholds
-them.
+assumed; signal.go documents the mapping and the two cases where it is not
+one to one. Signals to the command's own process are permitted by every
+profile, because the kernel does not gate them and no filter withholds them.
 
 # What the match does and does not do
 
@@ -52,7 +90,7 @@ Withheld paths hold whatever the match cannot. A path withheld with
 restrictions accumulate through every part of a [seatbelt.Composition] and
 nothing composes them away.
 
-A bound limits what any match can grant. [Compose] passes it to
+A bound limits what any match can grant. [WithBound] passes it to
 [seatbelt.Composition] as a bound, which cannot widen anything, so the worst
 a mismatched action can do is bounded by something written once rather than
 by the pattern that matched.
@@ -65,7 +103,8 @@ can be withheld, since a profile can exclude paths from what it grants.
 The other dimensions cannot - a profile has no way to withhold one Mach
 service while granting the rest, or one port, or one class of signal target
 - so !mach_lookup(...), !net_connect(...), !signal(...) and !process(...)
-are refused by [Compose] rather than accepted and silently ignored.
+are refused when the decision is turned into a profile rather than accepted
+and silently ignored; see [ErrCannotWithhold].
 
 ## Constants
 ### KindMach, KindProcess
@@ -106,13 +145,13 @@ all, so a configuration naming it is granting more than it may look like.
 
 Signalling is not among them. It is governed by the essential signal
 function, which names the processes a command may signal rather than
-granting the operation outright; see [SignalPermission]. Two ways to say the
+granting the operation outright; see [signalPermission]. Two ways to say the
 same thing would differ the moment one of them gained a target.
 
 
 
 ## Variables
-### ErrCannotWithhold, ErrNoPaths, ErrCannotEnforce, ErrUnknownCapability, ErrNotAllowed
+### ErrCannotWithhold, ErrNoPaths, ErrCannotEnforce, ErrUnknownCapability, ErrNotAllowed, ErrCannotExec
 ```go
 // ErrCannotWithhold is returned for a permission written with the ! form
 // that a profile has no way to express as an exclusion. A profile can
@@ -139,11 +178,21 @@ ErrCannotEnforce = errors.New("permission cannot be enforced by a seatbelt profi
 // ErrUnknownCapability is returned for a process capability that is not
 // one of those listed by Capabilities.
 ErrUnknownCapability = errors.New("unknown process capability")
-// ErrNotAllowed is returned by Compose for a decision that was not
-// allowed, since there is no profile for a command that is not permitted
-// to run. A caller that treats a denial as a profile would run the command
-// confined rather than not at all.
+// ErrNotAllowed is returned by Profile and Policy.Decide for a decision
+// that was not allowed, since there is no profile for a command that is not
+// permitted to run. A caller that treats a denial as a profile would run
+// the command confined rather than not at all.
 ErrNotAllowed = errors.New("the action is not allowed")
+// ErrCannotExec is returned by Policy.Decide when the composed profile
+// would not permit executing the command it is for.
+//
+// It is checked before the command is started because of how badly the
+// alternative fails: a profile that does not permit executing the command
+// aborts it during exec, before it can produce any output, with nothing
+// anywhere to say what was refused. Answering while there is still
+// somewhere to print the answer is the difference between a diagnosable
+// failure and a silent one.
+ErrCannotExec = errors.New("the profile does not permit executing the command")
 
 ```
 
@@ -223,78 +272,101 @@ which Config.Compile requires before it compiles anything.
 
 
 ## Types
-### Type FilePermission
+### Type Decision
 ```go
-type FilePermission struct {
-	// contains filtered or unexported fields
+type Decision struct {
+	// Action is the name of the action that matched.
+	Action string
+
+	// Argv is what to execute, as the Invocation gave it.
+	Argv []string
+
+	// Env is the environment the command should be given: what the
+	// configuration's environment filters made of the one offered. Using
+	// anything else discards half of what the configuration said, since one
+	// file governs both the kernel policy and the environment.
+	Env []string
+
+	// Profile is what to apply: the base, plus what this action grants,
+	// clamped by the bound, with everything withheld removed. It has been
+	// checked to permit executing Argv[0].
+	Profile seatbelt.Profile
+
+	// Granted and Withheld are the configuration expressions that produced
+	// Profile, as they were written. They are the record of why a command was
+	// allowed to do what it did, worth keeping next to the rendered profile.
+	Granted  []string
+	Withheld []string
 }
 ```
-FilePermission is the compiled form of the filesystem permission functions
-named by permissions.FileFuncs: a set of paths in one of the three
-filesystem dimensions.
+Decision is everything the configuration said about one invocation.
 
 ### Methods
 
 ```go
-func (p *FilePermission) Kind() string
+func (d *Decision) SBPL() (string, error)
 ```
-Kind returns the kind of filesystem access this permission governs,
-which is one of permissions.KindFileRead, permissions.KindFileWrite or
-permissions.KindFileExec.
+SBPL renders the profile.
 
 
+
+
+### Type Invocation
 ```go
-func (p *FilePermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
-```
-Match reports whether req names a path this permission covers.
+type Invocation struct {
+	// Match is what the action patterns are applied to.
+	Match []string
 
+	// Argv is what will be executed. Argv[0] must be an absolute path: a
+	// profile's rules name resolved paths, so a relative name would be
+	// confined by a policy written about a different file. Resolving a name to
+	// a path is the caller's job, since which PATH to resolve against is the
+	// caller's decision; see [os/exec.LookPath].
+	Argv []string
 
-```go
-func (p *FilePermission) Paths() seatbelt.PathSet
-```
-Paths returns the normalized paths the permission names.
-
-
-```go
-func (p *FilePermission) String() string
-```
-String renders the permission as the expression it was written as.
-
-
-
-
-### Type MachPermission
-```go
-type MachPermission struct {
-	// contains filtered or unexported fields
+	// Env is the environment offered to the configuration's environment
+	// filters. The environment the command should actually get is
+	// [Decision.Env], which is what those filters made of this.
+	Env []string
 }
 ```
-MachPermission is the compiled form of mach_lookup.
+Invocation is a command line to be decided on. It separates what the
+configuration's action patterns are matched against from what is actually
+run, because the two are not always the same thing: a shell command line is
+matched as written and run as /bin/sh -c.
+
+### Functions
+
+```go
+func Command(path string, args ...string) Invocation
+```
+Command returns an Invocation for a command named by an absolute path,
+which is both matched and run as given.
+
+There is deliberately no constructor for the other shape, where a command
+line is matched as written and run through a shell. That one needs a shell
+named, and which shell runs a line changes what the line does and therefore
+what access it needs - so it is a decision for whoever is running the
+command, stated where they can see it:
+
+    inv := policy.Invocation{
+    	Match: []string{line},
+    	Argv:  []string{"/bin/bash", "-c", line},
+    	Env:   os.Environ(),
+    }
+
+Note also that a shell re-execs itself as the binary it really is, so a
+profile naming only the shell that was asked for will not permit the command
+to start; [ErrCannotExec] says as much when it happens.
+
+
 
 ### Methods
 
 ```go
-func (*MachPermission) Kind() string
+func (inv Invocation) WithEnv(environ []string) Invocation
 ```
-Kind returns KindMach.
-
-
-```go
-func (p *MachPermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
-```
-Match reports whether req names one of the permitted services.
-
-
-```go
-func (p *MachPermission) Names() []string
-```
-Names returns the Mach service names the permission grants.
-
-
-```go
-func (p *MachPermission) String() string
-```
-String renders the permission as the expression it was written as.
+WithEnv returns inv with Env set.
 
 
 
@@ -315,100 +387,116 @@ Kind returns KindMach.
 
 
 
-### Type NetPermission
+### Type Option
 ```go
-type NetPermission struct {
+type Option func(*options)
+```
+Option configures a Policy.
+
+### Functions
+
+```go
+func WithBase(p seatbelt.Profile) Option
+```
+WithBase sets the profile every decision is composed onto: what a command
+needs whatever the configuration says about it. Use [WithBaseline] for the
+measured one.
+
+Without a base, the profile a configuration describes is almost never one a
+command can run under. A profile denies by default, and a dynamically linked
+binary needs more to reach its own first instruction than any configuration
+would think to state.
+
+
+```go
+func WithBaseline() Option
+```
+WithBaseline sets the base to [seatbelt.Baseline], the profile a dynamically
+linked binary was measured to need in order to start at all.
+
+
+```go
+func WithBound(bound *Policy) Option
+```
+WithBound clamps every decision by what bound grants for the same command
+line: the limit no action may exceed however it matched.
+
+The bound is a Policy rather than a Profile so that it can differ by
+command, which is what makes it useful - and so that it is written in the
+same configuration language as everything else. A bound that matches no
+action grants nothing, and the command is refused.
+
+A bound must grant everything it means to permit, process capabilities
+included, because clamping cannot widen anything.
+
+
+```go
+func WithRegistries(regs ...*permissions.Registry) Option
+```
+WithRegistries adds permission registries beyond the two a seatbelt policy
+always needs, which are [permissions.DefaultRegistry] for the action and
+environment functions and [Registry] for the rest.
+
+
+
+
+### Type Policy
+```go
+type Policy struct {
 	// contains filtered or unexported fields
 }
 ```
-NetPermission is the compiled form of net_connect, the essential outbound
-network function.
+Policy is a compiled permissions configuration that answers, for one command
+line, what profile it should run under - or that it may not run at all.
 
-What it can enforce is narrower than what the function can say, and the
-difference is refused when the configuration is compiled rather than
-narrowed silently: a profile grants outbound TCP to named ports on the
-loopback interface and nothing else, because confining a process to a local
-proxy is what that is for. A target naming another host, another protocol or
-every port is rejected by newNetConnect, so a configuration either describes
-something this implementation enforces as written or says plainly that it
-does not.
+It is the whole of this package's intended use. The pieces it is built from
+are exported too ([Registry], [Profile], [Compose], [Describe]) for a caller
+that already has a [permissions.Decision] from somewhere else, but a caller
+starting from a [permissions.Config] wants this.
+
+Build one with [Compile].
+
+### Functions
+
+```go
+func Compile(ctx context.Context, cfg *permissions.Config, opts ...Option) (*Policy, error)
+```
+Compile compiles cfg against the registries a seatbelt policy needs and
+returns the result.
+
+Parsing is left to the permissions package, which already does it in both
+dialects, from files or from bytes, with ${NAME} expansion:
+
+    cfg, err := permissions.ParseYAMLFiles(ctx, files,
+    	cmdyaml.WithExpandMapping(os.Getenv))
+    pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+
+The expansion is how a policy names something known only at launch time -
+the port a proxy was given, or the directory a task was told to work in -
+and it belongs to reading the configuration rather than to this package.
+
+
 
 ### Methods
 
 ```go
-func (p *NetPermission) Endpoints() []seatbelt.Endpoint
+func (p *Policy) Decide(ctx context.Context, inv Invocation) (*Decision, error)
 ```
-Endpoints returns the destinations the permission grants, as a profile
-expresses them.
+Decide returns what the configuration says about inv, or an error saying why
+the command may not run.
 
+It does the whole of it: matches the action, refuses a command the
+configuration denies, composes the profile onto the base, clamps it by
+the bound, and checks that the result permits executing the command. That
+last check is here rather than left to the caller because of how badly its
+absence fails - a profile that does not permit executing the command aborts
+it during exec, before it can produce any output, with nothing anywhere to
+say what was refused.
 
-```go
-func (*NetPermission) Kind() string
-```
-Kind returns permissions.KindNetConnect.
-
-
-```go
-func (p *NetPermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
-```
-Match reports whether req is a connection the profile this permission
-contributes to permits.
-
-It answers for the profile rather than for the targets as written, which
-differ in one way worth stating: a profile grants a port on the loopback
-interface as (remote tcp "localhost:PORT"), and the kernel applies that to
-the interface however the connection names it. So a target written as an
-address covers a connection to the same port by name, and the other way
-round, because that is what the kernel will do. Answering by target instead
-would report a restriction the profile does not carry.
-
-
-```go
-func (p *NetPermission) String() string
-```
-String renders the permission as the expression it was written as.
-
-
-```go
-func (p *NetPermission) Targets() []permissions.NetTarget
-```
-Targets returns the connections the permission grants.
-
-
-
-
-### Type ProcessPermission
-```go
-type ProcessPermission struct {
-	// contains filtered or unexported fields
-}
-```
-ProcessPermission is the compiled form of process.
-
-### Methods
-
-```go
-func (p *ProcessPermission) Capabilities() []string
-```
-Capabilities returns the capabilities the permission grants.
-
-
-```go
-func (*ProcessPermission) Kind() string
-```
-Kind returns KindProcess.
-
-
-```go
-func (p *ProcessPermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
-```
-Match reports whether req names one of the permitted capabilities.
-
-
-```go
-func (p *ProcessPermission) String() string
-```
-String renders the permission as the expression it was written as.
+Errors are [ErrNotAllowed] for a command the configuration denies and
+[ErrCannotExec] for one whose profile would not let it start. Both are
+decisions rather than malfunctions, and a caller reporting them to a user
+should say so.
 
 
 
@@ -426,75 +514,6 @@ The names are those listed by Capabilities.
 func (ProcessRequest) Kind() string
 ```
 Kind returns KindProcess.
-
-
-
-
-### Type SignalPermission
-```go
-type SignalPermission struct {
-	// contains filtered or unexported fields
-}
-```
-SignalPermission is the compiled form of signal, the essential permission
-function governing which processes a command may signal.
-
-Every target the function accepts is expressible in a profile, which was
-measured rather than assumed, so nothing here is refused as unenforceable:
-
-    none           no rule
-    self           no rule
-    process-group  (allow signal (target pgrp))
-    others         (allow signal)
-    any            (allow signal)
-
-Two of those pairings are worth the explanation. none and self both render
-nothing because a process can always signal itself: measured under (deny
-default) with no signal rule at all, a signal to self succeeds, and there
-is no filter that withholds it. And others, which the configuration defines
-as every process except this one, renders the same unfiltered rule as any,
-which differs from it only in including this one - so the rule is exact
-rather than a widening. SBPL's own (target others) is not used: it compiles,
-and was measured to grant nothing whatsoever.
-
-### Methods
-
-```go
-func (*SignalPermission) Kind() string
-```
-Kind returns permissions.KindSignal.
-
-
-```go
-func (p *SignalPermission) Match(_ context.Context, req permissions.Request) (bool, string, error)
-```
-Match reports whether req is a signal the profile this permission
-contributes to permits.
-
-As with [NetPermission.Match] it answers for the profile rather than for
-the target as written, and the two differ in one case: a signal to the
-process itself is permitted by every profile, so it is reported as permitted
-even where the target does not name it. Answering by target would report a
-restriction no profile carries.
-
-
-```go
-func (p *SignalPermission) Signals() seatbelt.Signals
-```
-Signals returns the destinations the permission grants, as a profile
-expresses them.
-
-
-```go
-func (p *SignalPermission) String() string
-```
-String renders the permission as the expression it was written as.
-
-
-```go
-func (p *SignalPermission) Target() permissions.SignalTarget
-```
-Target returns the target the permission was written with.
 
 
 

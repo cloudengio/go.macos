@@ -178,7 +178,7 @@ actions:
 		t.Fatalf("expected a failure, got stdout %q", stdout)
 	}
 	for _, want := range []string{
-		"does not permit executing /bin/sh",
+		"does not permit executing the command: /bin/sh",
 		"exec_file('/bin/sh')",
 		// The shell re-execs itself, which the error has to say because
 		// nothing else will.
@@ -426,10 +426,113 @@ func TestHookAbstains(t *testing.T) {
 		}},
 		{"a command already rewritten by this hook",
 			claudePayload(binary + " run --config=" + config + " --shell -- '" + marker + " echo hi'")},
+		{"a quoted command already rewritten by this hook",
+			claudePayload("'" + binary + "' run --config='" + config + "' --shell -- '" + marker + " echo '\\''hi'\\'''")},
 	} {
 		if got := hookReply(t, config, tc.payload, "--self="+binary); got != "" {
 			t.Errorf("%v: got %q, want no answer at all", tc.name, got)
 		}
+	}
+
+	// Commands crafted to look like a wrapped invocation must not trigger
+	// abstention: they must be evaluated (and here denied).
+	for _, tc := range []struct {
+		name    string
+		command string
+	}{
+		{"a wrapped command naming a different config",
+			binary + " run --config=/tmp/other.yaml --shell -- '" + marker + " echo hi'"},
+		{"a wrapped command with trailing shell operators",
+			binary + " run --config=" + config + " --shell -- '" + marker + " echo hi' && echo pwned"},
+		{"a command sharing only a binary path prefix",
+			binary + "-evil run --config=" + config + " --shell -- '" + marker + " echo hi'"},
+	} {
+		var reply struct {
+			HookSpecificOutput struct {
+				PermissionDecision string `json:"permissionDecision"`
+			} `json:"hookSpecificOutput"`
+		}
+		out := hookReply(t, config, claudePayload(tc.command), "--self="+binary)
+		if err := json.Unmarshal([]byte(out), &reply); err != nil {
+			t.Fatalf("%v: %v: %q", tc.name, err, out)
+		}
+		if got := reply.HookSpecificOutput.PermissionDecision; got != "deny" {
+			t.Errorf("%v: got decision %q, want deny", tc.name, got)
+		}
+	}
+}
+
+// TestProfileWithBoundMultiConfigAndJSON verifies --bound, comma-separated
+// config files, JSON configs, --baseline=false, and direct command resolution.
+func TestProfileWithBoundMultiConfigAndJSON(t *testing.T) {
+	dir, writable, config := workspace(t)
+	extra := filepath.Join(dir, "extra.yaml")
+	if err := os.WriteFile(extra, []byte(`
+actions:
+  allow:
+    - name: extra-echo
+      match: '^/bin/echo\b'
+      permissions:
+        - exec_file('/bin/echo')
+        - write_fs('`+dir+`')
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bound := filepath.Join(dir, "bound.yaml")
+	if err := os.WriteFile(bound, []byte(`
+actions:
+  allow:
+    - name: ceiling
+      match: '.'
+      permissions:
+        - exec_fs('/bin')
+        - write_fs('`+writable+`')
+        - process('fork', 'stdio')
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct invocation (no --shell) with comma-separated configs, --bound, and --baseline=false.
+	stdout, stderr, err := run(t, "profile",
+		"--config="+config+","+extra,
+		"--bound="+bound,
+		"--baseline=false",
+		"/bin/echo", "hi")
+	if err != nil {
+		t.Fatalf("%v (stderr: %s)", err, stderr)
+	}
+	resolvedWritable, err := filepath.EvalSymlinks(writable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (subpath %q))`, resolvedWritable)) {
+		t.Errorf("bound did not clamp write grant:\n%s", stdout)
+	}
+	if strings.Contains(stdout, "(allow sysctl-read)") {
+		t.Errorf("--baseline=false should omit sysctl-read:\n%s", stdout)
+	}
+
+	// JSON configuration file.
+	jsonCfg := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(jsonCfg, []byte(`{
+  "actions": {
+    "allow": [
+      {
+        "name": "json-echo",
+        "match": "^/bin/echo\\b",
+        "permissions": ["exec_file('/bin/echo')"]
+      }
+    ]
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err = run(t, "profile", "--config="+jsonCfg, "/bin/echo", "hi")
+	if err != nil {
+		t.Fatalf("JSON config: %v (stderr: %s)", err, stderr)
+	}
+	if !strings.Contains(stdout, `; action: json-echo`) {
+		t.Errorf("got\n%s\nwant action json-echo", stdout)
 	}
 }
 
