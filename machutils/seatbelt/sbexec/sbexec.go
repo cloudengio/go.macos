@@ -36,9 +36,14 @@
 //
 // # Scope
 //
-// This package takes a rendered profile and a command. It does not compose
-// profiles, decide which profile a command should get, or know anything about
-// policy: see cloudeng.io/macos/machutils/seatbelt for the profile model.
+// This package takes a rendered profile and a command. Every low-level detail
+// is here: [Apply] is the cgo call into libsandbox, [Exec] applies a profile
+// and replaces the process with the command, and [Run], [Start] and [Confine]
+// are the os/exec surface built on them.
+//
+// It does not compose profiles, decide which profile a command should get, or
+// know anything about policy: see cloudeng.io/macos/machutils/seatbelt for the
+// profile model.
 package sbexec
 
 import (
@@ -51,8 +56,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-
-	"cloudeng.io/macos/machutils/seatbelt"
 )
 
 // Env is the environment variable that carries a profile from the caller to
@@ -254,7 +257,7 @@ func become(v string) {
 		fail("the profile on descriptor %v is empty", fd)
 	}
 
-	if err := seatbelt.Apply(string(profile)); err != nil {
+	if err := Apply(string(profile)); err != nil {
 		fail("%v: %v", path, err)
 	}
 

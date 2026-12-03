@@ -13,9 +13,10 @@
 //
 // First, a profile is applied once per process. It is inherited by children
 // and survives exec, but a process that is already sandboxed cannot apply a
-// second profile at all: [Apply] fails with EPERM, whether the second profile
-// would widen or narrow what the first allows. A policy therefore cannot be
-// tightened from inside the sandbox, by a shim, a wrapper or anything else.
+// second profile at all: applying one fails with EPERM, whether the second
+// profile would widen or narrow what the first allows. A policy therefore
+// cannot be tightened from inside the sandbox, by a shim, a wrapper or
+// anything else.
 // Composition has to happen before the process starts, which is what
 // [Composition] is for: a base profile, what a command needs added to it, and
 // an outer bound the result is clamped to, worked out in Go and applied once.
@@ -26,7 +27,7 @@
 //
 // Third, and least obviously: a profile applied before exec has to satisfy the
 // dynamic loader of the image that is about to replace the process, as well as
-// the command itself. [Loader] is what that was measured to be, and it is
+// the command itself. What that was measured to be is
 // smaller than it is usually assumed to be - the system libraries come from the
 // dyld shared cache rather than being read from disk, so no read rule covers
 // them and none is needed. What a command then needs in order to do its work is
@@ -41,7 +42,7 @@
 // every directory on the way to it; and scoping reads by path requires
 // permitting a read of the root directory itself. [Profile.SBPL] emits the
 // rules all three need, which is the main reason to build a profile with
-// [Profile] rather than write one by hand and pass it to [Apply].
+// [Profile] rather than write one by hand.
 //
 // Seatbelt is containment for a cooperative but untrusted process, not
 // isolation. Note in particular that denying network access is not by itself
@@ -50,4 +51,12 @@
 // rather than anything in the profile. A profile that matters should name the
 // Mach services it allows rather than setting [MachSet.All]; see [MachSet] for
 // what a broad grant does and does not buy.
+//
+// # Scope
+//
+// This package builds and renders profiles. Applying one to a process, and
+// running a command under one, are in
+// cloudeng.io/macos/machutils/seatbelt/sbexec, which is where the cgo call
+// into libsandbox lives. Nothing here needs cgo or macOS, so a profile can be
+// built and tested anywhere.
 package seatbelt

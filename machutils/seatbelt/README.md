@@ -15,12 +15,13 @@ different policy per command invocation possible.
 
 First, a profile is applied once per process. It is inherited by children
 and survives exec, but a process that is already sandboxed cannot apply a
-second profile at all: [Apply] fails with EPERM, whether the second profile
-would widen or narrow what the first allows. A policy therefore cannot be
-tightened from inside the sandbox, by a shim, a wrapper or anything else.
-Composition has to happen before the process starts, which is what
-[Composition] is for: a base profile, what a command needs added to it, and
-an outer bound the result is clamped to, worked out in Go and applied once.
+second profile at all: applying one fails with EPERM, whether the second
+profile would widen or narrow what the first allows. A policy therefore
+cannot be tightened from inside the sandbox, by a shim, a wrapper or
+anything else. Composition has to happen before the process starts, which is
+what [Composition] is for: a base profile, what a command needs added to it,
+and an outer bound the result is clamped to, worked out in Go and applied
+once.
 
 Second, a profile that denies by default blocks name resolution, so a
 process confined to a local proxy cannot resolve hostnames and must leave
@@ -28,11 +29,11 @@ that to the proxy.
 
 Third, and least obviously: a profile applied before exec has to satisfy
 the dynamic loader of the image that is about to replace the process,
-as well as the command itself. [Loader] is what that was measured to be,
-and it is smaller than it is usually assumed to be - the system libraries
-come from the dyld shared cache rather than being read from disk, so no read
-rule covers them and none is needed. What a command then needs in order to
-do its work is a grant it asks for, not something the loader exacts.
+as well as the command itself. What that was measured to be is smaller than
+it is usually assumed to be - the system libraries come from the dyld shared
+cache rather than being read from disk, so no read rule covers them and none
+is needed. What a command then needs in order to do its work is a grant it
+asks for, not something the loader exacts.
 
 The ways a profile can be wrong without saying so deserve their own warning,
 because all of them end in EPERM with nothing to attribute it to, and two
@@ -43,7 +44,7 @@ it have to be separately traversable; resolving a path reads the metadata
 of every directory on the way to it; and scoping reads by path requires
 permitting a read of the root directory itself. [Profile.SBPL] emits the
 rules all three need, which is the main reason to build a profile with
-[Profile] rather than write one by hand and pass it to [Apply].
+[Profile] rather than write one by hand.
 
 Seatbelt is containment for a cooperative but untrusted process, not
 isolation. Note in particular that denying network access is not by itself
@@ -52,6 +53,14 @@ on a process's behalf, and what stops it is a check inside that service
 rather than anything in the profile. A profile that matters should name the
 Mach services it allows rather than setting [MachSet.All]; see [MachSet] for
 what a broad grant does and does not buy.
+
+# Scope
+
+This package builds and renders profiles. Applying one
+to a process, and running a command under one, are in
+cloudeng.io/macos/machutils/seatbelt/sbexec, which is where the cgo call
+into libsandbox lives. Nothing here needs cgo or macOS, so a profile can be
+built and tested anywhere.
 
 ## Constants
 ### LocalhostHost
@@ -63,24 +72,16 @@ LocalhostHost is the only host an Endpoint can name today. See Endpoint.
 
 
 ## Variables
-### ErrApplyFailed
+### ErrEnvNotFromPolicy
 ```go
-ErrApplyFailed = errors.New("failed to apply the seatbelt profile")
+ErrEnvNotFromPolicy = errors.New("the command's environment comes from the policy: leave Cmd.Env unset")
 
 ```
-ErrApplyFailed is returned when the kernel refuses a profile. The most
-common reason by far is that the process has already applied one: a profile
-can only be applied once per process, and a second attempt fails with EPERM
-even if it would narrow rather than widen the policy.
-
-### ErrCgoDisabled
-```go
-ErrCgoDisabled = errors.New("cgo is required to apply a seatbelt profile")
-
-```
-ErrCgoDisabled is returned when a profile is applied in an environment where
-cgo is disabled. The sandbox is reached through libsandbox, for which no
-syscall wrapper is available.
+ErrEnvNotFromPolicy is returned by [Matcher.Run] for a command whose Env
+the caller has already set. The environment a command is given is part of
+what the configuration decided, so Run takes it from the decision; replacing
+a caller's Env silently would discard whatever they meant by setting it,
+and using theirs would discard half of what the configuration said.
 
 ### ErrInvalidMachName
 ```go
@@ -97,16 +98,6 @@ ErrInvalidPort = errors.New("invalid tcp port")
 
 ```
 ErrInvalidPort is returned when a TCP port falls outside 1-65535.
-
-### ErrNoCommand
-```go
-ErrNoCommand = errors.New("no absolute path to a command to execute")
-
-```
-ErrNoCommand is returned by Exec when it is given no command to run,
-or one that is not an absolute path. Seatbelt policies are written in terms
-of resolved paths, so the caller, not the environment, decides which binary
-runs.
 
 ### ErrPathNotAbsolute
 ```go
@@ -135,58 +126,6 @@ ErrUnsupportedEndpoint is returned for an outbound endpoint naming
 something a profile cannot express, which today is anything but the loopback
 interface. It is an error rather than a rule that is rendered and does not
 match, since the latter grants nothing and says nothing. See Endpoint.
-
-### ErrUnsupportedPlatform
-```go
-ErrUnsupportedPlatform = errors.New("seatbelt profiles can only be applied on macOS")
-
-```
-ErrUnsupportedPlatform is returned when a profile is applied on a platform
-that has no seatbelt. Profiles can still be built and rendered anywhere,
-which is what allows them to be unit tested off a macOS host.
-
-
-
-## Functions
-### Func Apply
-```go
-func Apply(profile string) error
-```
-Apply applies profile, which must be SBPL as rendered by Profile.SBPL,
-to the running process. It takes effect immediately, is inherited by every
-child and survives exec.
-
-It can only be done once. A process that has already applied a profile
-cannot apply another, so this returns an error wrapping ErrApplyFailed
-on a second call even for a profile that would narrow the policy further.
-There is likewise no way to remove or widen a profile, and no way to ask
-the kernel whether one is in effect: a caller that needs to know has to
-remember.
-
-The practical consequence is that a policy per command invocation means a
-process per command invocation. See Exec.
-
-### Func Exec
-```go
-func Exec(profile string, argv, env []string) error
-```
-Exec applies profile to the running process and then replaces it with the
-command named by argv[0], which must be an absolute path. It returns only on
-failure.
-
-This is the whole of how a policy is attached to a command invocation.
-The profile has to be applied by the process that is about to become the
-command, before it becomes it, because by the time the command is running
-it is too late to confine it and because the policy cannot be changed
-afterwards. A caller that wants to run several commands under different
-policies therefore needs a fresh process for each, which is what makes
-this the entry point of a helper binary rather than something a long-lived
-process calls.
-
-The profile has to satisfy the dynamic loader of the new image as well as
-the command itself. Loader documents what the loader was measured to need,
-which is less than is usually assumed; what the command needs in order to do
-its work is a separate question and a larger one.
 
 
 
@@ -250,7 +189,7 @@ Composition builds the profile a command runs under. It is the only way
 profiles compose, and the order is fixed because it is the whole of the
 model rather than a parameter:
 
-    Base is what every command needs. Loader is what that is on macOS today.
+    Base is what every command needs.
 
     Grants are what this command needs, added to Base. Adding widens, so the
     result is only as narrow as the loosest grant, and a grant cannot be
@@ -378,6 +317,91 @@ Validate reports whether every name in the set can be written into a
 profile. It is for a caller holding a set it did not build, such as one
 compiling a configuration, that wants the error where the name was given
 rather than when a profile is rendered.
+
+
+
+
+### Type Matcher
+```go
+type Matcher struct {
+	*permissions.Policy
+}
+```
+Matcher answers, for one request, what policy it should run under - or that
+it may not run at all. It is what [Compile] returns and the entry point to
+this package.
+
+### Functions
+
+```go
+func Compile(ctx context.Context, cfg *permissions.Config) (*Matcher, error)
+```
+Compile compiles cfg into a Matcher, against the registries
+[cmdperms.Compile] wires: the permissions package's own for the action and
+environment functions, and the seatbelt ones for the rest.
+
+Reading a configuration is left where it already works. The permissions
+package parses both dialects, from files or from bytes, and expands ${NAME}
+as it reads, which is how a policy names something known only at launch time
+- the port a proxy was given, or the directory a task was told to work in:
+
+    cfg, err := permissions.ParseYAMLFiles(ctx, files,
+    	cmdyaml.WithExpandMapping(os.Getenv))
+    m, err := seatbelt.Compile(ctx, cfg)
+
+
+
+### Methods
+
+```go
+func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, permissions.Decision, error)
+```
+Eval returns the SBPL req should run under, and the decision that produced
+it. It is [cmdperms.Eval] against this process's own environment, which the
+configuration's environment filters are applied to.
+
+See cmdperms.Eval for which requests can be evaluated and what is returned
+for one the configuration denies.
+
+
+```go
+func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error
+```
+Exec applies what Eval decides for req and replaces this process with the
+command. It returns only on failure.
+
+A profile is applied once per process and cannot be replaced, so attaching a
+policy to a command invocation means a process per command invocation: this
+is the entry point of a helper binary rather than something a long-lived
+process calls. [Matcher.Run] is the form for a process that wants to stay
+alive and run the command as a child.
+
+
+```go
+func (m *Matcher) Run(ctx context.Context, req permissions.Request, cmd *exec.Cmd) error
+```
+Run runs req as a child of this process under what Eval decides for it,
+returning what os/exec.Cmd.Run returns. Unlike [Matcher.Exec] it leaves the
+caller running, so one process can run many commands under policies of their
+own.
+
+cmd supplies everything about how the command runs that the
+configuration has no opinion on - stdio and pipes, Dir, the context
+of os/exec.CommandContext, Cancel and WaitDelay - and it stays a Cmd
+afterwards, so Wait, ProcessState and exit codes behave as they would for
+an unconfined command. Build it with os/exec.Command and leave the rest to
+this:
+
+    cmd := exec.Command(argv[0], argv[1:]...)
+    cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+    err := m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+
+Path, Args and Env are taken from the decision rather than from cmd,
+because those three are what the configuration decided and using the
+caller's would discard it. A cmd with its Env already set is refused with
+[ErrEnvNotFromPolicy] rather than having it replaced silently, since one
+file governs both the kernel policy and the environment and a caller who set
+Env meant something by it.
 
 
 
@@ -537,63 +561,6 @@ Profiles are combined with Composition, which is the only way they compose.
 A Profile written by hand needs no preparation: SBPL and Composition both
 resolve and validate what they are given.
 
-### Functions
-
-```go
-func Loader() Profile
-```
-Loader returns the profile a dynamically linked macOS binary was measured to
-need in order to reach its own first instruction, and nothing else: no exec,
-no writes, no network, no Mach lookups, no stdio devices and no process
-capabilities beyond the one below. It is what belongs in a Composition's
-Base; what a command may then do is a Grant, and what no command may exceed
-is a Bound.
-
-It is one field, which is surprising enough to be worth saying why.
-
-SysctlRead is needed by any runtime that asks the kernel for the page
-size before it reaches main, which is both of the ones measured here.
-Go dies with "failed to get system page size"; Rust dies in its stack-guard
-setup with "failed to allocate a guard page: Invalid argument", then aborts.
-/bin/echo and /bin/sh start with it denied. It is granted here because its
-absence is invisible in a C program and fatal in a Go or Rust one.
-
-Nothing else is needed, and the measurements are worth stating because each
-one is a grant somebody would otherwise add:
-
-The loader needs no read rule for the system libraries. Everything under
-/usr/lib and /System/Library that a normal binary links comes from the dyld
-shared cache, which the kernel maps at exec time rather than the process
-reading it, and no file rule governs that. A binary linking a library from
-anywhere else - /opt/homebrew, a bundled framework - does need its path
-granted to Read, since that one is read from disk.
-
-The loader needs no read rule for the binary itself. process-exec on the
-path covers reading and mapping the main image.
-
-The loader needs no Mach lookups. This was the most surprising of them:
-a process confined by (deny default) with no mach-lookup rule at all execs
-/bin/echo, a Go binary, a cgo Go binary and /bin/sh, and gets git, make,
-python3 and openssl far enough to produce their own output. Mach services
-are needed by what a command does, not by how it starts, which matters
-because an unrestricted MachSet is the widest grant this package can emit;
-see MachSet.
-
-It needs no Fork, ProcessInfo, POSIXShmRead, Signal or Stdio either. Those
-are capabilities a command may want - anything that spawns a child needs
-Fork, anything that opens /dev/tty needs Stdio - and wanting them is for the
-command's own grant to say.
-
-The one filesystem rule the loader does need, a data read of the root
-directory, is not here because it is not a decision: Profile.SBPL emits it
-for any profile granting reads or exec. Without it a confined exec dies with
-SIGABRT before producing any output. See writeFilesystem.
-
-Measured on macOS 27.2.1 (Darwin 27.2.0, arm64), by applying a profile and
-exec'ing the binary, which is the shape every caller of this package uses.
-
-
-
 ### Methods
 
 ```go
@@ -664,6 +631,65 @@ String returns the value as it appears in diagnostics.
 
 
 
+
+
+
+## Examples
+### [Example](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc#example-)
+Example composes a policy for one invocation of one command: it may read
+the project it was pointed at, write only the output directory inside it,
+run only the binary it was asked to run, and reach only the proxy whose port
+is not known until launch time.
+
+The three parts of a Composition are not interchangeable, and that is
+the whole of the model. The base is what every command needs. A grant is
+what this command needs, added on top, so the result is only as narrow
+as the loosest grant. A bound is applied last and cannot widen anything,
+so it holds whatever the grants asked for. A bound passed as a grant would
+be one more thing being added up rather than a limit on the total.
+
+### [Example_broker](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc#example-_broker)
+Example_broker shows the caller's side of the same thing, which is where
+the policy decisions belong. It has no output because it depends on a built
+helper binary and on the directories a real policy would name.
+
+It is written out longhand to show what the mechanism is, not because a
+caller should write it. cloudeng.io/macos/machutils/seatbelt/sbexec does
+all of this for an os/exec.Cmd, without a second binary - it re-execs the
+calling program - and does the parts this leaves out, such as writing the
+profile without deadlocking on one larger than the pipe buffer, and not
+disturbing descriptors the caller passed in ExtraFiles itself.
+
+The process doing this must not itself be confined. It is not a privilege it
+holds so much as the absence of one it cannot regain: it has to be able to
+spawn a process that applies a profile, and a confined process cannot, since
+the profile it is already under is the only one its children will ever get.
+
+The profile travels on a descriptor rather than as a path or an argument,
+so that there is no file to be swapped between being written and being read,
+and no copy of the policy in the confined process's own arguments.
+
+### [ExampleAccess](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc#example-Access)
+ExampleAccess shows what withholding is for, and that it is not symmetrical
+with granting: a composition adds up what is withheld as well as what
+is granted, so nothing that is withheld anywhere can be handed back by
+something composed with it.
+
+### [ExampleComposition](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc#example-Composition)
+ExampleComposition shows grants adding up, which is what assembling a
+profile out of a base and a command's needs amounts to. The direction
+matters: the result is only as narrow as the loosest grant, so a limit does
+not belong in one.
+
+### [ExampleComposition_bound](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt?tab=doc#example-Composition_bound)
+ExampleComposition_bound shows an outer bound applied to a grant that asked
+for more than it. A bound is the only part of a composition that can be
+trusted not to grant something no input did, which is what makes it the part
+to put between a caller's request and what is applied.
+
+Note that the kernel will not do this: a profile can be applied only once
+per process and cannot be narrowed afterwards, so the bound is applied here
+and a single, already narrow profile is what the process applies.
 
 
 

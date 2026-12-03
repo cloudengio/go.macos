@@ -38,9 +38,14 @@ process that is already confined.
 
 # Scope
 
-This package takes a rendered profile and a command. It does not compose
-profiles, decide which profile a command should get, or know anything about
-policy: see cloudeng.io/macos/machutils/seatbelt for the profile model.
+This package takes a rendered profile and a command. Every low-level detail
+is here: [Apply] is the cgo call into libsandbox, [Exec] applies a profile
+and replaces the process with the command, and [Run], [Start] and [Confine]
+are the os/exec surface built on them.
+
+It does not compose profiles, decide which profile a command should get,
+or know anything about policy: see cloudeng.io/macos/machutils/seatbelt for
+the profile model.
 
 ## Constants
 ### Env
@@ -87,9 +92,65 @@ The errors Confine returns. Each of them is a refusal to start the command,
 because a command that runs less confined than its caller asked for is worse
 than one that does not run.
 
+### ErrApplyFailed
+```go
+ErrApplyFailed = errors.New("failed to apply the seatbelt profile")
+
+```
+ErrApplyFailed is returned when the kernel refuses a profile. The most
+common reason by far is that the process has already applied one: a profile
+can only be applied once per process, and a second attempt fails with EPERM
+even if it would narrow rather than widen the policy.
+
+### ErrCgoDisabled
+```go
+ErrCgoDisabled = errors.New("cgo is required to apply a seatbelt profile")
+
+```
+ErrCgoDisabled is returned when a profile is applied in an environment where
+cgo is disabled. The sandbox is reached through libsandbox, for which no
+syscall wrapper is available.
+
+### ErrNoCommand
+```go
+ErrNoCommand = errors.New("no absolute path to a command to execute")
+
+```
+ErrNoCommand is returned by Exec when it is given no command to run,
+or one that is not an absolute path. Seatbelt policies are written in terms
+of resolved paths, so the caller, not the environment, decides which binary
+runs.
+
+### ErrUnsupportedPlatform
+```go
+ErrUnsupportedPlatform = errors.New("seatbelt profiles can only be applied on macOS")
+
+```
+ErrUnsupportedPlatform is returned when a profile is applied on a platform
+that has no seatbelt. Profiles can still be built and rendered anywhere,
+which is what allows them to be unit tested off a macOS host.
+
 
 
 ## Functions
+### Func Apply
+```go
+func Apply(profile string) error
+```
+Apply applies profile, which must be SBPL as rendered by Profile.SBPL,
+to the running process. It takes effect immediately, is inherited by every
+child and survives exec.
+
+It can only be done once. A process that has already applied a profile
+cannot apply another, so this returns an error wrapping ErrApplyFailed
+on a second call even for a profile that would narrow the policy further.
+There is likewise no way to remove or widen a profile, and no way to ask
+the kernel whether one is in effect: a caller that needs to know has to
+remember.
+
+The practical consequence is that a policy per command invocation means a
+process per command invocation. See Exec.
+
 ### Func Confine
 ```go
 func Confine(profile string, cmd *exec.Cmd) error
@@ -114,6 +175,28 @@ Run and Start do it; a caller using Confine directly should close the last
 element of cmd.ExtraFiles after Start returns so the pipe writer goroutine
 can exit even on error.
 
+### Func Exec
+```go
+func Exec(profile string, argv, env []string) error
+```
+Exec applies profile to the running process and then replaces it with the
+command named by argv[0], which must be an absolute path. It returns only on
+failure.
+
+This is the whole of how a policy is attached to a command invocation.
+The profile has to be applied by the process that is about to become the
+command, before it becomes it, because by the time the command is running
+it is too late to confine it and because the policy cannot be changed
+afterwards. A caller that wants to run several commands under different
+policies therefore needs a fresh process for each, which is what makes
+this the entry point of a helper binary rather than something a long-lived
+process calls.
+
+The profile has to satisfy the dynamic loader of the new image as well as
+the command itself. Loader documents what the loader was measured to need,
+which is less than is usually assumed; what the command needs in order to do
+its work is a separate question and a larger one.
+
 ### Func Run
 ```go
 func Run(profile string, cmd *exec.Cmd) error
@@ -129,19 +212,6 @@ func Start(profile string, cmd *exec.Cmd) error
 Start confines cmd with profile and starts it, returning what
 os/exec.Cmd.Start returns. The caller waits for it with os/exec.Cmd.Wait,
 as for any other command.
-
-
-
-## Examples
-### [ExampleConfine](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt/sbexec?tab=doc#example-Confine)
-ExampleConfine shows why Confine is exported rather than left inside Run:
-what happens to the Cmd afterwards is the caller's business, and all of
-os/exec still works on it.
-
-### [ExampleRun](https://pkg.go.dev/cloudeng.io/macos/machutils/seatbelt/sbexec?tab=doc#example-Run)
-ExampleRun is the whole of the package: render a profile, build an exec.Cmd
-as usual, run it. It is not run here because the profile names directories
-that only a real one would.
 
 
 

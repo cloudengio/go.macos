@@ -9,7 +9,6 @@ package seatbelt_test
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -308,7 +307,7 @@ func TestExec(t *testing.T) {
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
+	p, err := seatbelt.Composition{Base: seatbelt.Profile{SysctlRead: true}, Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +324,7 @@ func TestExec(t *testing.T) {
 
 	t.Run("without the shell's own re-exec permitted", func(t *testing.T) {
 		grants.Exec.Allow = seatbelt.Literal("/bin/sh")
-		p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
+		p, err := seatbelt.Composition{Base: seatbelt.Profile{SysctlRead: true}, Grants: []seatbelt.Profile{grants}}.Profile()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -391,17 +390,9 @@ func TestExecUnderScopedReads(t *testing.T) {
 // process-exec denied there is no command line for it to run anything through,
 // and so nothing to pattern match.
 func TestExecDeniedEntirely(t *testing.T) {
-	p := seatbelt.Loader()
+	p := seatbelt.Profile{SysctlRead: true}
 	if _, stderr, err := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", "echo ran"); err == nil {
 		t.Errorf("the command ran under a profile granting no exec (stderr: %s)", stderr)
-	}
-}
-
-// TestValidation verifies the preflight validation Apply does before reaching
-// libsandbox.
-func TestValidation(t *testing.T) {
-	if err := seatbelt.Apply("(version 1)\x00(deny default)"); !errors.Is(err, seatbelt.ErrApplyFailed) {
-		t.Errorf("Apply with NUL byte: got %v, want %v", err, seatbelt.ErrApplyFailed)
 	}
 }
 

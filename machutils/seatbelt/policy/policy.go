@@ -53,9 +53,9 @@ func WithBase(p seatbelt.Profile) Option {
 }
 
 // WithInitialProfile adds an SBPL fragment emitted ahead of everything the
-// configuration says, in the order the options were given. [Loader] returns
-// such a fragment; there will be others, for a Python installation, a
-// virtualenv or a Homebrew prefix.
+// configuration says, in the order the options were given.
+// [cloudeng.io/macos/machutils/seatbelt/sbpl.Loader] returns such a fragment; there can be
+// others, for a Python installation, a virtualenv or a Homebrew prefix.
 //
 // A fragment is SBPL text rather than a [seatbelt.Profile] because what a
 // runtime needs in order to start is not expressible as one: it names
@@ -101,7 +101,7 @@ func WithRegistries(regs ...*permissions.Registry) Option {
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, files,
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	loader, err := policy.Loader(path)
+//	loader, err := sbpl.Loader(path)
 //	pol, err := policy.Compile(ctx, cfg, policy.WithInitialProfile(loader))
 //
 // The expansion is how a policy names something known only at launch time -

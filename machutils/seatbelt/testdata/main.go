@@ -26,7 +26,7 @@ import (
 	"os/exec"
 	"syscall"
 
-	"cloudeng.io/macos/machutils/seatbelt"
+	"cloudeng.io/macos/machutils/seatbelt/sbexec"
 )
 
 var (
@@ -51,13 +51,13 @@ func main() {
 	// and the operation flags do not apply.
 	if *execFlag {
 		argv := flag.Args()
-		if err := seatbelt.Exec(string(profile), argv, os.Environ()); err != nil {
+		if err := sbexec.Exec(string(profile), argv, os.Environ()); err != nil {
 			fail("exec %v: %v", argv, err)
 		}
 		return
 	}
 
-	if err := seatbelt.Apply(string(profile)); err != nil {
+	if err := sbexec.Apply(string(profile)); err != nil {
 		fail("applying the profile: %v", err)
 	}
 	op, err := operation()
@@ -134,7 +134,7 @@ func applyAgain() error {
 	if err != nil {
 		return err
 	}
-	return seatbelt.Apply(string(profile))
+	return sbexec.Apply(string(profile))
 }
 
 // signal sends a signal to a process chosen by its relationship to this one.

@@ -18,8 +18,8 @@ import (
 	"cloudeng.io/cmdutil/cmdjson"
 	"cloudeng.io/cmdutil/cmdyaml"
 	"cloudeng.io/cmdutil/permissions"
-	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/macos/machutils/seatbelt/policy"
+	"cloudeng.io/macos/machutils/seatbelt/sbexec"
 )
 
 type runFlags struct {
@@ -183,7 +183,7 @@ func runCmd(ctx context.Context, values any, args []string) error {
 	// The environment is the one the configuration allowed rather than this
 	// process's, so a credential the policy excluded does not reach the
 	// command even though it reached this process.
-	return seatbelt.Exec(sbpl, dec.Argv, dec.Env)
+	return sbexec.Exec(sbpl, dec.Argv, dec.Env)
 }
 
 // profileCmd prints what a command line would run under without running it.

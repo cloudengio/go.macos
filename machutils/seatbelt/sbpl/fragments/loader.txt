@@ -1,92 +1,20 @@
-// Copyright 2026 cloudeng llc. All rights reserved.
-// Use of this source code is governed by the Apache-2.0
-// license that can be found in the LICENSE file.
-
-package policy
-
-import (
-	"fmt"
-	"path/filepath"
-	"strings"
-	"text/template"
-
-	"cloudeng.io/macos/machutils/seatbelt"
-)
-
-// Loader returns the SBPL rules needed to load and run the binary at path, and
-// nothing else: no writes outside the device nodes stdio needs, no network, no
-// access to anything the binary's own work requires.
-//
-// The result is rules only. It carries no (version 1) and no (deny default),
-// because those belong to whoever assembles a profile out of fragments rather
-// than to any one fragment, and a fragment that carried them could not be
-// combined with another.
-//
-// Every rule here is attributed in the comments to the runtime that needs it.
-// The set is deliberately wider than the bare minimum a C program needs to
-// reach main: it covers the startup paths of Go, Rust, Swift and Objective-C,
-// the CoreFoundation and Foundation initialisers, and the locale and timezone
-// data they read, so that a caller does not have to discover each of them from
-// an EPERM with nothing attached to it. It grants no ability to spawn another
-// program, read the user's files, or reach the network.
-//
-// path must be absolute. It is resolved before being written into a rule,
-// because seatbelt matches the resolved paths the kernel sees; where the given
-// spelling differs - a Homebrew binary under bin is usually a symbolic link
-// into Cellar - both spellings appear, since exec'ing through a link reads the
-// link itself and no rule naming its target covers that.
-func Loader(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%w: %v", seatbelt.ErrPathNotAbsolute, path)
-	}
-	resolved, err := filepath.EvalSymlinks(filepath.Clean(path))
-	if err != nil {
-		return "", fmt.Errorf("resolving %v: %w", path, err)
-	}
-	args := loaderArgs{Target: resolved}
-	if given := filepath.Clean(path); given != resolved {
-		args.Given = given
-	}
-	for _, p := range []string{args.Target, args.Given} {
-		if strings.ContainsAny(p, "\"\\") || strings.ContainsRune(p, 0) {
-			return "", fmt.Errorf("%w: %v", seatbelt.ErrPathNotRepresentable, p)
-		}
-	}
-	var out strings.Builder
-	if err := loaderTemplate.Execute(&out, args); err != nil {
-		return "", err
-	}
-	return out.String(), nil
-}
-
-// loaderArgs are the parameters of the loader fragment. Given is the path as
-// the caller spelled it, empty when that is already the resolved path.
-type loaderArgs struct {
-	Target string
-	Given  string
-}
-
-var loaderTemplate = template.Must(template.New("loader").Parse(loaderRules))
-
-// loaderRules is the loader fragment. The paths that vary are templated here
-// rather than left to SBPL's own (param ...) mechanism, which would require
-// every caller to apply the profile through sandbox_init_with_parameters and
-// would put the substitution out of reach of anything that inspects or records
-// the rendered profile.
-const loaderRules = `;; ============================================================================
+;; ============================================================================
 ;; Execution, self-signals and process introspection (C/ObjC/Swift/Go/Rust)
 ;; ============================================================================
 ;; Only the target binary itself; spawning anything else is denied.
 (allow process-exec
   (literal "{{.Target}}"))
-{{/*
-{{if .Given}}
-;; The caller named this binary through a symbolic link. Exec'ing through a
-;; link reads the link, which no rule naming its target covers.
+
+;; Resolving the target (and any symbolic link leading to it) requires reading
+;; directory metadata along the path, plus a data read on the root directory
+;; itself; without the root read, dyld aborts during exec with SIGABRT.
+(allow file-read*
+  (literal "/"))
 (allow file-read-metadata
-  (literal "{{.Given}}"))
-{{end}}
-*/}}
+  (path-ancestors "{{.Target}}"){{if .Given}}
+  (path-ancestors "{{.Given}}")
+  (literal "{{.Given}}"){{end}})
+
 ;; Required by the Go runtime (pthread_kill SIGURG for async preemption),
 ;; Swift/libdispatch, Rust and C abort()/raise(), and thread-directed signals.
 (allow signal
@@ -184,4 +112,3 @@ const loaderRules = `;; ========================================================
   ;; TLS, keychain and certificate trust (Security.framework, Go crypto/x509)
   (global-name "com.apple.SecurityServer")
   (global-name "com.apple.trustd.agent"))
-`

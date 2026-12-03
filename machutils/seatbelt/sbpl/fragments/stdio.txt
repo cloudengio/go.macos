@@ -1,0 +1,18 @@
+;; Standard device nodes expected by CLI programs and interactive shells.
+(allow file-read-metadata
+  (path-ancestors "/dev/null")
+  (path-ancestors "/dev/zero")
+  (path-ancestors "/dev/urandom")
+  (path-ancestors "/dev/tty")
+  (path-ancestors "/dev/stdout")
+  (path-ancestors "/dev/stderr")
+  (path-ancestors "/dev/dtracehelper"))
+
+(allow file-read* file-write-data file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/urandom")
+  (literal "/dev/tty")
+  (literal "/dev/stdout")
+  (literal "/dev/stderr")
+  (literal "/dev/dtracehelper"))

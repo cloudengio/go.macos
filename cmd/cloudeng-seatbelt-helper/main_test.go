@@ -79,7 +79,7 @@ func TestHelper(t *testing.T) {
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
+	p, err := seatbelt.Composition{Base: seatbelt.Profile{SysctlRead: true}, Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestHelper(t *testing.T) {
 // anything when it cannot confine it. Running the command unconfined because
 // the policy did not arrive is the one outcome that must not happen.
 func TestHelperRefusals(t *testing.T) {
-	valid, err := seatbelt.Loader().SBPL()
+	valid, err := seatbelt.Profile{SysctlRead: true}.SBPL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestHelperRefusals(t *testing.T) {
 // be named, which is what lets a caller pass descriptors of its own. With it
 // fixed at 3 the caller's first ExtraFiles entry was read as the profile.
 func TestHelperProfileFD(t *testing.T) {
-	p := seatbelt.Loader()
+	p := seatbelt.Profile{SysctlRead: true}
 	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/echo")}
 	p.Stdio = true
 	sbpl, err := p.SBPL()
@@ -184,7 +184,7 @@ func TestHelperProfileFD(t *testing.T) {
 func TestHelperPreservesArgv0(t *testing.T) {
 	// Loader grants no exec, so the profile has to permit the shell, which
 	// re-execs itself as /bin/bash.
-	p := seatbelt.Loader()
+	p := seatbelt.Profile{SysctlRead: true}
 	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")}
 	p.Stdio = true
 	sbpl, err := p.SBPL()

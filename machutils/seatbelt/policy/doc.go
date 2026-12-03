@@ -17,7 +17,7 @@
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	loader, err := policy.Loader("/usr/bin/git")
+//	loader, err := sbpl.Loader("/usr/bin/git")
 //	pol, err := policy.Compile(ctx, cfg, policy.WithInitialProfile(loader))
 //
 //	dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))

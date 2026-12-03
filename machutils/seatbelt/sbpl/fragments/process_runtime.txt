@@ -1,0 +1,5 @@
+;; Process introspection and sysctl reads needed by language runtimes.
+(allow sysctl-read)
+(allow ipc-posix-shm-read*)
+(allow process-info*
+  (target self))

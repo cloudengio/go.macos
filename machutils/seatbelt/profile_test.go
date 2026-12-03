@@ -157,7 +157,7 @@ func TestWithheldAccumulates(t *testing.T) {
 
 	t.Run("a base that withholds nothing", func(t *testing.T) {
 		got := sbpl(t, compose(t, seatbelt.Composition{
-			Base:   seatbelt.Loader(),
+			Base:   seatbelt.Profile{SysctlRead: true},
 			Grants: []seatbelt.Profile{a},
 		}))
 		if want := `(deny file-read* file-map-executable (subpath "/usr/lib"))`; !strings.Contains(got, want) {
@@ -396,7 +396,7 @@ func TestComposeBoundsLast(t *testing.T) {
 		Exec:  allowFiles("/bin/sh"),
 	}
 	got := sbpl(t, compose(t, seatbelt.Composition{
-		Base:   seatbelt.Loader(),
+		Base:   seatbelt.Profile{SysctlRead: true},
 		Grants: []seatbelt.Profile{{Write: allow("/")}, {Exec: allow("/")}},
 		Bounds: []seatbelt.Profile{bound},
 	}))
@@ -471,7 +471,7 @@ func TestMachSetAllIsThePermissiveSide(t *testing.T) {
 // identically, so that a rendered profile can be recorded as the statement of
 // what a command was allowed to do.
 func TestLoaderIsDeterministic(t *testing.T) {
-	first, second := sbpl(t, seatbelt.Loader()), sbpl(t, seatbelt.Loader())
+	first, second := sbpl(t, seatbelt.Profile{SysctlRead: true}), sbpl(t, seatbelt.Profile{SysctlRead: true})
 	if first != second {
 		t.Errorf("got\n%v\nand\n%v", first, second)
 	}
@@ -483,7 +483,7 @@ func TestLoaderIsDeterministic(t *testing.T) {
 // change should have to be made deliberately and read in a diff.
 func TestLoaderGrantsOneThing(t *testing.T) {
 	want := "(version 1)\n(deny default)\n(allow sysctl-read)\n"
-	if got := sbpl(t, seatbelt.Loader()); got != want {
+	if got := sbpl(t, seatbelt.Profile{SysctlRead: true}); got != want {
 		t.Errorf("got\n%v\nwant\n%v", got, want)
 	}
 }

@@ -67,7 +67,7 @@ func testProfile(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := seatbelt.Loader()
+	p := seatbelt.Profile{SysctlRead: true}
 	p.Read = seatbelt.Access{Allow: seatbelt.Subtree(
 		"/private/var/select", "/bin", "/usr/bin", "/dev/fd", cwd, dir)}
 	p.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/bin", "/usr/bin")}
@@ -408,7 +408,7 @@ func TestRefusals(t *testing.T) {
 func TestProfileForbiddingTheExec(t *testing.T) {
 	// Loader is what a dynamically linked binary needs in order to start. It
 	// permits no exec at all, which is the commonest way to write this mistake.
-	profile, err := seatbelt.Loader().SBPL()
+	profile, err := seatbelt.Profile{SysctlRead: true}.SBPL()
 	if err != nil {
 		t.Fatal(err)
 	}

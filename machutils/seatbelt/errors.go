@@ -30,24 +30,9 @@ var ErrInvalidPort = errors.New("invalid tcp port")
 // match, since the latter grants nothing and says nothing. See Endpoint.
 var ErrUnsupportedEndpoint = errors.New("outbound endpoint cannot be expressed in a seatbelt profile")
 
-// ErrNoCommand is returned by Exec when it is given no command to run, or one
-// that is not an absolute path. Seatbelt policies are written in terms of
-// resolved paths, so the caller, not the environment, decides which binary
-// runs.
-var ErrNoCommand = errors.New("no absolute path to a command to execute")
-
-// ErrApplyFailed is returned when the kernel refuses a profile. The most
-// common reason by far is that the process has already applied one: a profile
-// can only be applied once per process, and a second attempt fails with EPERM
-// even if it would narrow rather than widen the policy.
-var ErrApplyFailed = errors.New("failed to apply the seatbelt profile")
-
-// ErrCgoDisabled is returned when a profile is applied in an environment where
-// cgo is disabled. The sandbox is reached through libsandbox, for which no
-// syscall wrapper is available.
-var ErrCgoDisabled = errors.New("cgo is required to apply a seatbelt profile")
-
-// ErrUnsupportedPlatform is returned when a profile is applied on a platform
-// that has no seatbelt. Profiles can still be built and rendered anywhere,
-// which is what allows them to be unit tested off a macOS host.
-var ErrUnsupportedPlatform = errors.New("seatbelt profiles can only be applied on macOS")
+// ErrEnvNotFromPolicy is returned by [Matcher.Run] for a command whose Env the
+// caller has already set. The environment a command is given is part of what
+// the configuration decided, so Run takes it from the decision; replacing a
+// caller's Env silently would discard whatever they meant by setting it, and
+// using theirs would discard half of what the configuration said.
+var ErrEnvNotFromPolicy = errors.New("the command's environment comes from the policy: leave Cmd.Env unset")

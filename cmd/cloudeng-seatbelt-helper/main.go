@@ -52,7 +52,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"cloudeng.io/macos/machutils/seatbelt"
+	"cloudeng.io/macos/machutils/seatbelt/sbexec"
 )
 
 // defaultProfileFD is the descriptor the profile is read from unless another
@@ -111,11 +111,11 @@ func main() {
 		fail("closing fd %v: %v", *profileFDFlag, err)
 	}
 
-	// Applied and exec'd here rather than through seatbelt.Exec because that
+	// Applied and exec'd here rather than through sbexec.Exec because that
 	// takes the program from argv[0], and the point of -path is to let the
 	// command keep the argv[0] its caller chose: os/exec sets it to the name
 	// as written rather than to the resolved path.
-	if err := seatbelt.Apply(string(sbpl)); err != nil {
+	if err := sbexec.Apply(string(sbpl)); err != nil {
 		fail("%v: %v", path, err)
 	}
 	fail("%v: %v", path, syscall.Exec(path, argv, os.Environ()))

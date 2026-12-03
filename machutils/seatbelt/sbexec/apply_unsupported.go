@@ -4,7 +4,7 @@
 
 //go:build !darwin
 
-package seatbelt
+package sbexec
 
 // Apply returns an error on platforms that have no seatbelt. Profiles can
 // still be built and rendered there, which is what lets them be tested

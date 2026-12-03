@@ -43,7 +43,7 @@ func Example() {
 
 	// The outer bound: the most any invocation may be granted, whatever it
 	// asked for. This is where the grant above stops being the last word.
-	bound := seatbelt.Loader()
+	bound := seatbelt.Profile{SysctlRead: true}
 	bound.Read = seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib", "/private/tmp/project")}
 	bound.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")}
 	bound.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin")}
@@ -55,7 +55,7 @@ func Example() {
 	// own first instruction: one sysctl read, and no reads, writes, exec,
 	// network or Mach lookups at all.
 	sbpl, err := seatbelt.Composition{
-		Base:   seatbelt.Loader(),
+		Base:   seatbelt.Profile{SysctlRead: true},
 		Grants: []seatbelt.Profile{grants},
 		Bounds: []seatbelt.Profile{bound},
 	}.SBPL()
@@ -213,62 +213,6 @@ func ExampleSubtree() {
 	// /private/tmp/project
 }
 
-// ExampleApply shows a process confining itself. It has no output because it
-// cannot be run as a test: a profile cannot be removed, widened or replaced, so
-// applying one here would confine the rest of the test binary's run - every
-// later test included - and nothing could undo it. That is also why this
-// package's own tests exercise each case in a subprocess of its own.
-//
-// A profile a running process applies to itself can be far tighter than one it
-// can exec under, since nothing has to satisfy a dynamic loader afterwards.
-func ExampleApply() {
-	profile := seatbelt.Profile{
-		// Nothing may be written, nothing executed and nothing reached over
-		// the network: everything a Profile does not grant is denied.
-		Read:       seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib", "/private/etc")},
-		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.system.notification_center"}},
-		SysctlRead: true,
-		Stdio:      true,
-	}
-	sbpl, err := profile.SBPL()
-	if err != nil {
-		log.Fatal(err)
-	}
-	if err := seatbelt.Apply(sbpl); err != nil {
-		log.Fatal(err)
-	}
-	// From here on this process, and anything it goes on to exec, can do no
-	// more than the profile allows. A second Apply fails with EPERM whether it
-	// would widen the policy or narrow it.
-}
-
-// ExampleExec shows the one way a policy is attached to a command invocation:
-// the process that is about to become the command applies the profile, and
-// then becomes it. It has no output for the same reason as ExampleApply, and
-// one more - Exec returns only on failure.
-//
-// This is what a helper binary does, not what a long-lived process does. A
-// caller that wants to run several commands under different policies needs a
-// fresh process for each, since the first profile applied is the only one that
-// process will ever have. See cmd/cloudeng-seatbelt-helper and Example_broker.
-func ExampleExec() {
-	sbpl, err := seatbelt.Composition{
-		Base: seatbelt.Loader(),
-		Grants: []seatbelt.Profile{{
-			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
-			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
-			Fork:  true,
-			Stdio: true,
-		}},
-	}.SBPL()
-	if err != nil {
-		log.Fatal(err)
-	}
-	argv := []string{"/bin/sh", "-c", ": > /private/tmp/project/out/w"}
-	// Exec does not return on success: this process is the command now.
-	log.Fatal(seatbelt.Exec(sbpl, argv, os.Environ()))
-}
-
 // Example_broker shows the caller's side of the same thing, which is where the
 // policy decisions belong. It has no output because it depends on a built
 // helper binary and on the directories a real policy would name.
@@ -290,7 +234,7 @@ func ExampleExec() {
 // no copy of the policy in the confined process's own arguments.
 func Example_broker() {
 	sbpl, err := seatbelt.Composition{
-		Base: seatbelt.Loader(),
+		Base: seatbelt.Profile{SysctlRead: true},
 		Grants: []seatbelt.Profile{{
 			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
 			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
