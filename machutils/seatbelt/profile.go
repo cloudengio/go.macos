@@ -87,18 +87,21 @@ func (a Access) clamp(b Access) Access {
 // usually cited - reach LaunchServices, have a URL opened in a browser, and so
 // send data out without touching a socket - needs the lsopen operation as
 // well, which such a profile does not grant and this package never emits.
-// Measured under Baseline, which permits every lookup, a check of lsopen comes
-// back denied while one of mach-lookup comes back allowed; and Apple's own
-// profiles grant (allow lsopen) separately from their mach-lookup lists, which
-// is what one would expect of an operation that is not implied by reaching the
-// service. What a broad grant is, then, is a wide and unmeasured surface,
-// where what holds is a check inside each service rather than anything in the
-// profile. That is reason enough to replace All with an explicit list in any
-// profile that is relied upon.
+// Apple's own profiles grant (allow lsopen) separately from their mach-lookup
+// lists, which is what one would expect of an operation that is not implied by
+// reaching the service. What a broad grant is, then, is a wide and unmeasured
+// surface, where what holds is a check inside each service rather than anything
+// in the profile. That is reason enough to replace All with an explicit list in
+// any profile that is relied upon.
 type MachSet struct {
-	// All permits every lookup. It is what is needed to exec a dynamically
-	// linked binary today, see Baseline, and it should be replaced by an
-	// explicit list in any profile that is relied upon.
+	// All permits every lookup, and should be replaced by an explicit list in
+	// any profile that is relied upon.
+	//
+	// It is not needed to start a program. A (deny default) profile with no
+	// mach-lookup rule at all was measured to exec /bin/echo, a Go binary, a
+	// cgo Go binary, /bin/sh, git, make, python3 and openssl; see Loader. What
+	// needs services is what a command does once it is running, which is for
+	// that command's own grant to name.
 	//
 	// Names are ignored when it is set, and a set with All is the permissive
 	// side of a clamp: clamping with it narrows nothing.
@@ -300,49 +303,63 @@ var stdioDevices = []string{
 	"/dev/stdout", "/dev/stderr", "/dev/dtracehelper",
 }
 
-// Baseline returns a profile granting what a dynamically linked macOS binary
-// was measured to need in order to start, and the process capabilities a
-// program is likely to want, and nothing else: no writes, no exec and no
-// network.
+// Loader returns the profile a dynamically linked macOS binary was measured to
+// need in order to reach its own first instruction, and nothing else: no exec,
+// no writes, no network, no Mach lookups, no stdio devices and no process
+// capabilities beyond the one below. It is what belongs in a Composition's
+// Base; what a command may then do is a Grant, and what no command may exceed
+// is a Bound.
 //
-// The capabilities are more than starting requires. Only SysctlRead is
-// strictly needed, by Go binaries alone; the others are granted because
-// denying one produces a command that dies during exec with no output and
-// nothing to attribute it to. Fork is the one worth reconsidering: it is what
-// lets the command spawn children, so a profile that is meant to prevent that
-// clamps it off with a Bound.
+// It is one field, which is surprising enough to be worth saying why.
 //
-// Its reads and Mach lookups are unrestricted, which is too broad for a
-// profile that is relied upon. It is a starting point for one, not an example
-// of one: use it as a Composition's Base, add what a command needs as a Grant,
-// and clamp the result with a Bound, narrowing the reads to the directories
-// the command actually loads from. Mach lookups deserve the same treatment and
-// are the more important of the two, since a reachable service will act on the
-// process's behalf; see MachSet.
+// SysctlRead is needed by any runtime that asks the kernel for the page size
+// before it reaches main, which is both of the ones measured here. Go dies with
+// "failed to get system page size"; Rust dies in its stack-guard setup with
+// "failed to allocate a guard page: Invalid argument", then aborts. /bin/echo
+// and /bin/sh start with it denied. It is granted here because its absence is
+// invisible in a C program and fatal in a Go or Rust one.
 //
-// Reads can be scoped by path - Profile.SBPL handles the rules that makes
-// necessary - at the cost of having to know what the command loads.
+// Nothing else is needed, and the measurements are worth stating because each
+// one is a grant somebody would otherwise add:
 //
-// A process that applies a profile to itself and does not exec needs much less
-// than this, and can be confined much more tightly.
-func Baseline() Profile {
-	return Profile{
-		Read:         Everything(),
-		MachLookup:   MachSet{All: true},
-		Fork:         true,
-		Signal:       AllSignals,
-		ProcessInfo:  true,
-		SysctlRead:   true,
-		POSIXShmRead: true,
-		Stdio:        true,
-	}
+// The loader needs no read rule for the system libraries. Everything under
+// /usr/lib and /System/Library that a normal binary links comes from the dyld
+// shared cache, which the kernel maps at exec time rather than the process
+// reading it, and no file rule governs that. A binary linking a library from
+// anywhere else - /opt/homebrew, a bundled framework - does need its path
+// granted to Read, since that one is read from disk.
+//
+// The loader needs no read rule for the binary itself. process-exec on the path
+// covers reading and mapping the main image.
+//
+// The loader needs no Mach lookups. This was the most surprising of them: a
+// process confined by (deny default) with no mach-lookup rule at all execs
+// /bin/echo, a Go binary, a cgo Go binary and /bin/sh, and gets git, make,
+// python3 and openssl far enough to produce their own output. Mach services are
+// needed by what a command does, not by how it starts, which matters because an
+// unrestricted MachSet is the widest grant this package can emit; see MachSet.
+//
+// It needs no Fork, ProcessInfo, POSIXShmRead, Signal or Stdio either. Those
+// are capabilities a command may want - anything that spawns a child needs Fork,
+// anything that opens /dev/tty needs Stdio - and wanting them is for the
+// command's own grant to say.
+//
+// The one filesystem rule the loader does need, a data read of the root
+// directory, is not here because it is not a decision: Profile.SBPL emits it
+// for any profile granting reads or exec. Without it a confined exec dies with
+// SIGABRT before producing any output. See writeFilesystem.
+//
+// Measured on macOS 27.2.1 (Darwin 27.2.0, arm64), by applying a profile and
+// exec'ing the binary, which is the shape every caller of this package uses.
+func Loader() Profile {
+	return Profile{SysctlRead: true}
 }
 
 // Composition builds the profile a command runs under. It is the only way
 // profiles compose, and the order is fixed because it is the whole of the
 // model rather than a parameter:
 //
-//	Base is what every command needs. Baseline is what that is on macOS today.
+//	Base is what every command needs. Loader is what that is on macOS today.
 //
 //	Grants are what this command needs, added to Base. Adding widens, so the
 //	result is only as narrow as the loosest grant, and a grant cannot be
@@ -571,13 +588,22 @@ func (p Profile) writeFilesystem(out *strings.Builder) {
 		// file-map-executable is separate from it and is needed for every
 		// library the process maps.
 		fmt.Fprintf(out, "(allow file-read* file-map-executable %v)\n", p.Read.Allow.filters())
-		// Every absolute path is resolved from the root directory, and a
-		// subpath rule for /x covers /x and below but not / itself. Without
-		// this a profile whose reads are scoped by path - as against one that
-		// reads everything, where the subpath is / and covers it - aborts a
-		// binary during exec, before it has produced any output, with nothing
-		// anywhere to say what was refused. Metadata on / is not enough:
-		// reading the directory is a data read.
+	}
+	// Every absolute path is resolved from the root directory, and a subpath
+	// rule for /x covers /x and below but not / itself. Without this a profile
+	// whose reads are scoped by path - as against one that reads everything,
+	// where the subpath is / and covers it - aborts a binary during exec with
+	// SIGABRT, before it has produced any output, with nothing anywhere to say
+	// what was refused. Metadata on / is not enough: reading the directory is a
+	// data read.
+	//
+	// It is emitted for a profile granting exec and no reads at all, which is
+	// the narrowest profile that can still run a command, because the abort
+	// happens in the loader rather than in anything the command asked for. A
+	// profile granting neither does not need it: nothing in it will exec, and
+	// adding a read rule to a profile that grants no reads would be a grant the
+	// caller did not make.
+	if len(p.Read.Allow) > 0 || len(p.Exec.Allow) > 0 {
 		out.WriteString("(allow file-read* (literal \"/\"))\n")
 	}
 	if len(p.Write.Allow) > 0 {

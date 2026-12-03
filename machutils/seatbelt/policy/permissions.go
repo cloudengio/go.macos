@@ -208,10 +208,10 @@ func (p *netPermission) withhold(*seatbelt.Profile) error {
 	return fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-// The capabilities accepted by the process permission function. They are what
-// seatbelt.Baseline grants, which is more than starting a binary requires; see
-// [seatbelt.Profile] for which were measured to be needed and why the rest are
-// granted anyway.
+// The capabilities accepted by the process permission function. None is needed
+// to start a binary - [seatbelt.Loader] grants none of them - so a
+// configuration naming one is asking for something the command itself does; see
+// [seatbelt.Profile] for what each was measured to govern.
 //
 // CapFork is the one that decides whether a command can run another program at
 // all, so a configuration naming it is granting more than it may look like.

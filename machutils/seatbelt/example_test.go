@@ -29,26 +29,33 @@ import (
 func Example() {
 	// What this invocation is allowed to do, as the caller asking for it sees
 	// it. Nothing here is trusted to be reasonable.
+	// It asks to read the whole filesystem, which is the usual shape of a grant
+	// written by whoever wants the command to work rather than by whoever has
+	// to live with it.
 	grants := seatbelt.Profile{
-		Read:     seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")},
+		Read:     seatbelt.Access{Allow: seatbelt.Subtree("/")},
 		Write:    seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
 		Exec:     seatbelt.Access{Allow: seatbelt.Literal("/usr/bin/true")},
 		Outbound: seatbelt.Loopback(8080),
+		Fork:     true,
+		Stdio:    true,
 	}
 
 	// The outer bound: the most any invocation may be granted, whatever it
-	// asked for. Baseline reads the whole filesystem, so without this the
-	// composition would too.
-	bound := seatbelt.Baseline()
-	bound.Read = seatbelt.Access{Allow: seatbelt.Subtree("/usr", "/bin", "/System", "/private/tmp/project")}
+	// asked for. This is where the grant above stops being the last word.
+	bound := seatbelt.Loader()
+	bound.Read = seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib", "/private/tmp/project")}
 	bound.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")}
 	bound.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin")}
 	bound.Outbound = seatbelt.Loopback(8080)
+	bound.Fork = true
+	bound.Stdio = true
 
-	// Baseline grants what a dynamically linked binary needs in order to start
-	// at all, and no writes, no exec and no network.
+	// Loader is what a dynamically linked binary needs in order to reach its
+	// own first instruction: one sysctl read, and no reads, writes, exec,
+	// network or Mach lookups at all.
 	sbpl, err := seatbelt.Composition{
-		Base:   seatbelt.Baseline(),
+		Base:   seatbelt.Loader(),
 		Grants: []seatbelt.Profile{grants},
 		Bounds: []seatbelt.Profile{bound},
 	}.SBPL()
@@ -61,13 +68,9 @@ func Example() {
 	// (version 1)
 	// (deny default)
 	// (allow process-fork)
-	// (allow process-info*)
-	// (allow signal)
 	// (allow sysctl-read)
-	// (allow ipc-posix-shm-read*)
-	// (allow mach-lookup)
-	// (allow file-read-metadata (path-ancestors "/System") (path-ancestors "/bin") (path-ancestors "/dev/dtracehelper") (path-ancestors "/dev/null") (path-ancestors "/dev/stderr") (path-ancestors "/dev/stdout") (path-ancestors "/dev/tty") (path-ancestors "/dev/urandom") (path-ancestors "/dev/zero") (path-ancestors "/private/tmp/project/out") (path-ancestors "/usr/bin/true"))
-	// (allow file-read* file-map-executable (subpath "/System") (subpath "/bin") (subpath "/private/tmp/project") (subpath "/usr"))
+	// (allow file-read-metadata (path-ancestors "/dev/dtracehelper") (path-ancestors "/dev/null") (path-ancestors "/dev/stderr") (path-ancestors "/dev/stdout") (path-ancestors "/dev/tty") (path-ancestors "/dev/urandom") (path-ancestors "/dev/zero") (path-ancestors "/private/tmp/project/out") (path-ancestors "/usr/bin/true") (path-ancestors "/usr/lib"))
+	// (allow file-read* file-map-executable (subpath "/private/tmp/project") (subpath "/usr/lib"))
 	// (allow file-read* (literal "/"))
 	// (allow file-write* (subpath "/private/tmp/project/out"))
 	// (allow process-exec (literal "/usr/bin/true"))
@@ -76,7 +79,7 @@ func Example() {
 }
 
 // ExampleComposition shows grants adding up, which is what assembling a
-// profile out of a baseline and a command's needs amounts to. The direction
+// profile out of a base and a command's needs amounts to. The direction
 // matters: the result is only as narrow as the loosest grant, so a limit does
 // not belong in one.
 func ExampleComposition() {
@@ -250,7 +253,7 @@ func ExampleApply() {
 // process will ever have. See cmd/cloudeng-seatbelt-helper and Example_broker.
 func ExampleExec() {
 	sbpl, err := seatbelt.Composition{
-		Base: seatbelt.Baseline(),
+		Base: seatbelt.Loader(),
 		Grants: []seatbelt.Profile{{
 			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
 			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
@@ -287,7 +290,7 @@ func ExampleExec() {
 // no copy of the policy in the confined process's own arguments.
 func Example_broker() {
 	sbpl, err := seatbelt.Composition{
-		Base: seatbelt.Baseline(),
+		Base: seatbelt.Loader(),
 		Grants: []seatbelt.Profile{{
 			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
 			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},

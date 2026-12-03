@@ -23,11 +23,11 @@ import (
 )
 
 type runFlags struct {
-	Config   string `subcmd:"config,,configuration files as a comma separated list parsed in order; a .json extension selects JSON"`
-	Bound    string `subcmd:"bound,,optional configuration file whose matched action limits what any action can grant; a bound must grant everything it means to permit - process capabilities included - since intersecting with it cannot widen anything"`
-	Shell    bool   `subcmd:"shell,false,treat the arguments as a single shell command line and run it with sh -c; this is the form an agent harness supplies"`
-	Baseline bool   `subcmd:"baseline,true,merge the profile a dynamically linked binary was measured to need in order to start at all"`
-	Print    bool   `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
+	Config string `subcmd:"config,,configuration files as a comma separated list parsed in order; a .json extension selects JSON"`
+	Bound  string `subcmd:"bound,,optional configuration file whose matched action limits what any action can grant; a bound must grant everything it means to permit - process capabilities included - since intersecting with it cannot widen anything"`
+	Shell  bool   `subcmd:"shell,false,treat the arguments as a single shell command line and run it with sh -c; this is the form an agent harness supplies"`
+	Loader bool   `subcmd:"loader,true,merge the profile a dynamically linked binary was measured to need in order to reach its own first instruction; it grants nothing else - every read a command needs in order to work has to be named by the configuration"`
+	Print  bool   `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
 }
 
 // shellPath is the shell --shell runs a command line with. It is a constant
@@ -129,8 +129,8 @@ func compile(ctx context.Context, fl *runFlags) (*policy.Policy, error) {
 		return nil, errors.New("--config is required")
 	}
 	var opts []policy.Option
-	if fl.Baseline {
-		opts = append(opts, policy.WithBaseline())
+	if fl.Loader {
+		opts = append(opts, policy.WithLoader())
 	}
 	if fl.Bound != "" {
 		boundCfg, err := parse(ctx, fl.Bound)

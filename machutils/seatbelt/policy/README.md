@@ -19,7 +19,7 @@ builds one from a configuration the permissions package has already parsed.
 
     cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
     	cmdyaml.WithExpandMapping(os.Getenv))
-    pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+    pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
 
     dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))
     // dec.Profile is composed and checked; dec.Argv and dec.Env are what to run.
@@ -135,10 +135,10 @@ const (
 	CapStdio        = "stdio"
 )
 ```
-The capabilities accepted by the process permission function. They are what
-seatbelt.Baseline grants, which is more than starting a binary requires;
-see [seatbelt.Profile] for which were measured to be needed and why the rest
-are granted anyway.
+The capabilities accepted by the process permission function. None is
+needed to start a binary - [seatbelt.Loader] grants none of them - so a
+configuration naming one is asking for something the command itself does;
+see [seatbelt.Profile] for what each was measured to govern.
 
 CapFork is the one that decides whether a command can run another program at
 all, so a configuration naming it is granting more than it may look like.
@@ -399,20 +399,13 @@ Option configures a Policy.
 func WithBase(p seatbelt.Profile) Option
 ```
 WithBase sets the profile every decision is composed onto: what a command
-needs whatever the configuration says about it. Use [WithBaseline] for the
+needs whatever the configuration says about it. Use [WithLoader] for the
 measured one.
 
 Without a base, the profile a configuration describes is almost never one a
-command can run under. A profile denies by default, and a dynamically linked
-binary needs more to reach its own first instruction than any configuration
-would think to state.
-
-
-```go
-func WithBaseline() Option
-```
-WithBaseline sets the base to [seatbelt.Baseline], the profile a dynamically
-linked binary was measured to need in order to start at all.
+command can run under: a Go or Rust command dies before main for want of one
+sysctl-read that no configuration would think to state. That is nearly the
+whole of it, which is why the base is small.
 
 
 ```go
@@ -428,6 +421,18 @@ action grants nothing, and the command is refused.
 
 A bound must grant everything it means to permit, process capabilities
 included, because clamping cannot widen anything.
+
+
+```go
+func WithLoader() Option
+```
+WithLoader sets the base to [seatbelt.Loader], which is what a dynamically
+linked binary was measured to need in order to reach its own first
+instruction and nothing else. Every other grant a command runs under
+then comes from the configuration, including the reads - the profile this
+composes is deny-by-default in every dimension, so a tool that loads a
+library or a data file from outside the dyld shared cache needs the path
+named.
 
 
 ```go
@@ -469,7 +474,7 @@ dialects, from files or from bytes, with ${NAME} expansion:
 
     cfg, err := permissions.ParseYAMLFiles(ctx, files,
     	cmdyaml.WithExpandMapping(os.Getenv))
-    pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+    pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
 
 The expansion is how a policy names something known only at launch time -
 the port a proxy was given, or the directory a task was told to work in -
@@ -525,7 +530,7 @@ Kind returns KindProcess.
 Example shows a complete configuration taken through to the profile a
 command would run under: the action is matched, the permissions it grants
 become a profile, and the paths it withholds stay withheld even though the
-baseline granted them.
+base granted them.
 
 The port illustrates the case a pattern-matching permission model cannot
 express at all. A process confined to a local proxy has to be given the

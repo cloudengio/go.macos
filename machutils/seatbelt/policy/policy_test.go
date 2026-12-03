@@ -243,8 +243,8 @@ actions:
 	})
 }
 
-// TestCompose verifies the composition order: a baseline widens, a bound
-// cannot, and an exclusion survives both.
+// TestCompose verifies the composition order: a base widens, a bound cannot,
+// and an exclusion survives both.
 func TestCompose(t *testing.T) {
 	const spec = `
 actions:
@@ -256,10 +256,10 @@ actions:
 `
 	dec := decide(t, spec, "build")
 
-	bound := seatbelt.Baseline()
+	bound := seatbelt.Loader()
 	bound.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")}
 
-	prof, err := policy.Compose(seatbelt.Baseline(), dec, bound)
+	prof, err := policy.Compose(seatbelt.Loader(), dec, bound)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,12 +268,12 @@ actions:
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		// The baseline supplies what the configuration did not mention.
-		`(allow process-fork)`,
+		// The base supplies what the configuration did not mention.
+		`(allow sysctl-read)`,
 		// The bound narrows what the configuration asked for.
 		`(allow file-write* (subpath "/private/tmp/project"))`,
-		// The exclusion survives a merge with a baseline that reads
-		// everything and an intersection with a bound that withholds nothing.
+		// The exclusion survives a merge with the base and an intersection
+		// with a bound that withholds nothing.
 		`(deny file-read* file-map-executable (subpath "/private/tmp/project/.secrets"))`,
 	} {
 		if !strings.Contains(sbpl, want) {
@@ -301,7 +301,7 @@ actions:
 		if _, err := policy.Profile(dec); !errors.Is(err, policy.ErrNotAllowed) {
 			t.Errorf("%v: got %v, want %v", argv, err, policy.ErrNotAllowed)
 		}
-		if _, err := policy.Compose(seatbelt.Baseline(), dec); !errors.Is(err, policy.ErrNotAllowed) {
+		if _, err := policy.Compose(seatbelt.Loader(), dec); !errors.Is(err, policy.ErrNotAllowed) {
 			t.Errorf("%v: got %v, want %v", argv, err, policy.ErrNotAllowed)
 		}
 	}

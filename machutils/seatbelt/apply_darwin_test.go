@@ -150,9 +150,7 @@ func TestWriteConfinement(t *testing.T) {
 	}
 }
 
-// TestReadConfinement verifies the same for reads. A profile this tight can
-// only be applied by a process that is already running: the loader of a new
-// image needs more, which is why Baseline reads everything.
+// TestReadConfinement verifies the same for reads.
 func TestReadConfinement(t *testing.T) {
 	dir := t.TempDir()
 	readable := filepath.Join(dir, "readable")
@@ -310,7 +308,7 @@ func TestExec(t *testing.T) {
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
+	p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +325,7 @@ func TestExec(t *testing.T) {
 
 	t.Run("without the shell's own re-exec permitted", func(t *testing.T) {
 		grants.Exec.Allow = seatbelt.Literal("/bin/sh")
-		p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
+		p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +344,7 @@ func TestExec(t *testing.T) {
 
 // TestExecUnderScopedReads runs a command under a profile whose reads are
 // scoped by path rather than granting the whole filesystem, which is what a
-// profile for a real command needs to do and what Baseline does not yet do.
+// profile for a real command needs to do.
 //
 // It is also the case that fails in the least helpful way. A profile that
 // looks complete but does not permit reading the root directory aborts the
@@ -393,7 +391,7 @@ func TestExecUnderScopedReads(t *testing.T) {
 // process-exec denied there is no command line for it to run anything through,
 // and so nothing to pattern match.
 func TestExecDeniedEntirely(t *testing.T) {
-	p := seatbelt.Baseline()
+	p := seatbelt.Loader()
 	if _, stderr, err := run(t, "-profile", profileFile(t, p), "-exec", "/bin/sh", "-c", "echo ran"); err == nil {
 		t.Errorf("the command ran under a profile granting no exec (stderr: %s)", stderr)
 	}

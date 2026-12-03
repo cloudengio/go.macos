@@ -65,6 +65,11 @@ permissions:
     # The shell re-execs itself as /bin/bash, so a profile naming only the
     # binary that was asked for aborts it during exec.
     - exec_file('/bin/sh', '/bin/bash')
+    # What a shell needs to read, none of it guessable: /private/var/select is
+    # where it looks up which shell to become, and /bin and /usr/bin are how it
+    # finds a command on PATH - exec permits running one but not the stat that
+    # locates it.
+    - read_fs('/private/var/select', '/bin', '/usr/bin')
     - process('fork', 'stdio')
     - env_allow('^PATH$', '^HOME$')
 
@@ -77,9 +82,13 @@ actions:
       match: '^:\s*policy-test;.*'
       permissions:
         - use('shell')
+        # The workspace is readable and one file in it is not, which is what
+        # makes the exclusion below the thing being tested rather than the
+        # absence of a grant.
+        - read_fs('%v')
         - write_fs('%v')
         - '!read_file("%v")'
-`, writable, filepath.Join(dir, "credentials"))
+`, dir, writable, filepath.Join(dir, "credentials"))
 	config = filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
 		t.Fatal(err)
@@ -99,7 +108,7 @@ func run(t *testing.T, args ...string) (stdout, stderr string, err error) {
 // TestRun verifies that a command runs under the profile its action
 // describes: the write the configuration permitted succeeds, the one it did
 // not is refused, and the file it withheld cannot be read even though the
-// baseline reads the whole filesystem.
+// directory holding it is granted.
 func TestRun(t *testing.T) {
 	dir, writable, config := workspace(t)
 	script := fmt.Sprintf(
@@ -463,7 +472,7 @@ func TestHookAbstains(t *testing.T) {
 }
 
 // TestProfileWithBoundMultiConfigAndJSON verifies --bound, comma-separated
-// config files, JSON configs, --baseline=false, and direct command resolution.
+// config files, JSON configs, --loader=false, and direct command resolution.
 func TestProfileWithBoundMultiConfigAndJSON(t *testing.T) {
 	dir, writable, config := workspace(t)
 	extra := filepath.Join(dir, "extra.yaml")
@@ -492,11 +501,11 @@ actions:
 		t.Fatal(err)
 	}
 
-	// Direct invocation (no --shell) with comma-separated configs, --bound, and --baseline=false.
+	// Direct invocation (no --shell) with comma-separated configs, --bound, and --loader=false.
 	stdout, stderr, err := run(t, "profile",
 		"--config="+config+","+extra,
 		"--bound="+bound,
-		"--baseline=false",
+		"--loader=false",
 		"/bin/echo", "hi")
 	if err != nil {
 		t.Fatalf("%v (stderr: %s)", err, stderr)
@@ -509,7 +518,7 @@ actions:
 		t.Errorf("bound did not clamp write grant:\n%s", stdout)
 	}
 	if strings.Contains(stdout, "(allow sysctl-read)") {
-		t.Errorf("--baseline=false should omit sysctl-read:\n%s", stdout)
+		t.Errorf("--loader=false should omit sysctl-read:\n%s", stdout)
 	}
 
 	// JSON configuration file.

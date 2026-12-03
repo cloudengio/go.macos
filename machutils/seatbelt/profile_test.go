@@ -129,10 +129,10 @@ func TestSBPLWithheld(t *testing.T) {
 // cancel a restriction, whether the restriction arrived in the base, in a
 // grant or in a bound.
 //
-// The case that matters is the commonest composition there is. Baseline reads
-// the whole filesystem and withholds nothing, so a restriction that adding a
-// profile could cancel would be cancelled by every profile built on it, which
-// is every profile that execs a command.
+// The case that matters is the commonest composition there is. Loader
+// withholds nothing, so a restriction that adding a profile could cancel would
+// be cancelled by every profile built on it, which is every profile that execs
+// a command.
 func TestWithheldAccumulates(t *testing.T) {
 	a := seatbelt.Profile{
 		Read: seatbelt.Access{Allow: seatbelt.Subtree("/usr"), Deny: seatbelt.Subtree("/usr/lib")},
@@ -157,12 +157,12 @@ func TestWithheldAccumulates(t *testing.T) {
 
 	t.Run("a base that withholds nothing", func(t *testing.T) {
 		got := sbpl(t, compose(t, seatbelt.Composition{
-			Base:   seatbelt.Baseline(),
+			Base:   seatbelt.Loader(),
 			Grants: []seatbelt.Profile{a},
 		}))
 		if want := `(deny file-read* file-map-executable (subpath "/usr/lib"))`; !strings.Contains(got, want) {
 			t.Errorf("got\n%v\nwant it to contain %v. A path that a composition "+
-				"with Baseline hands back is a path that is never withheld", got, want)
+				"with Loader hands back is a path that is never withheld", got, want)
 		}
 	})
 }
@@ -285,7 +285,7 @@ func TestCompositionNamesTheFailingInput(t *testing.T) {
 
 // TestComposeGrants verifies that grants are added up: the result grants
 // everything any of them granted. It is how a profile is assembled from a
-// baseline and what a command needs.
+// base and what a command needs.
 func TestComposeGrants(t *testing.T) {
 	a := seatbelt.Profile{
 		Read:       allow("/usr/lib"),
@@ -396,7 +396,7 @@ func TestComposeBoundsLast(t *testing.T) {
 		Exec:  allowFiles("/bin/sh"),
 	}
 	got := sbpl(t, compose(t, seatbelt.Composition{
-		Base:   seatbelt.Baseline(),
+		Base:   seatbelt.Loader(),
 		Grants: []seatbelt.Profile{{Write: allow("/")}, {Exec: allow("/")}},
 		Bounds: []seatbelt.Profile{bound},
 	}))
@@ -467,19 +467,24 @@ func TestMachSetAllIsThePermissiveSide(t *testing.T) {
 	}
 }
 
-// TestBaselineIsDeterministic verifies that the same profile always renders
+// TestLoaderIsDeterministic verifies that the same profile always renders
 // identically, so that a rendered profile can be recorded as the statement of
 // what a command was allowed to do.
-func TestBaselineIsDeterministic(t *testing.T) {
-	first, second := sbpl(t, seatbelt.Baseline()), sbpl(t, seatbelt.Baseline())
+func TestLoaderIsDeterministic(t *testing.T) {
+	first, second := sbpl(t, seatbelt.Loader()), sbpl(t, seatbelt.Loader())
 	if first != second {
 		t.Errorf("got\n%v\nand\n%v", first, second)
 	}
-	// Reading everything is expressed as a subtree of the root, which covers
-	// the root itself, so the rule that scoped profiles need is redundant
-	// here rather than absent.
-	if want := `(subpath "/")`; !strings.Contains(first, want) {
-		t.Errorf("got\n%v\nwant it to contain %v", first, want)
+}
+
+// TestLoaderGrantsOneThing pins what Loader is: the sysctl read a Go binary
+// needs before main, and nothing else. It is a golden test on purpose. Every
+// line that could be added here is a grant every command would inherit, so a
+// change should have to be made deliberately and read in a diff.
+func TestLoaderGrantsOneThing(t *testing.T) {
+	want := "(version 1)\n(deny default)\n(allow sysctl-read)\n"
+	if got := sbpl(t, seatbelt.Loader()); got != want {
+		t.Errorf("got\n%v\nwant\n%v", got, want)
 	}
 }
 

@@ -61,7 +61,7 @@ func shellInvocation(line string) policy.Invocation {
 // TestDecide is the whole of the intended use: a configuration and a command
 // line in, everything needed to run it out.
 func TestDecide(t *testing.T) {
-	p := compileSpec(t, shellSpec, policy.WithBaseline())
+	p := compileSpec(t, shellSpec, policy.WithLoader())
 
 	inv := shellInvocation("git status --porcelain").WithEnv([]string{
 		"PATH=/usr/bin:/bin",
@@ -90,7 +90,7 @@ func TestDecide(t *testing.T) {
 	}
 
 	// The profile is composed onto the base, so it can actually start a
-	// binary: the baseline's sysctl-read is there alongside what the action
+	// binary: the loader's sysctl-read is there alongside what the action
 	// granted.
 	if !dec.Profile.SysctlRead {
 		t.Error("the base was not composed in")
@@ -123,7 +123,7 @@ func TestDecide(t *testing.T) {
 // written against the line as asked for, and the profile is checked against
 // the shell that will run it.
 func TestMatchIsNotArgv(t *testing.T) {
-	p := compileSpec(t, shellSpec, policy.WithBaseline())
+	p := compileSpec(t, shellSpec, policy.WithLoader())
 	dec, err := p.Decide(context.Background(), shellInvocation("git status"))
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestDecideRefusals(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("an action the configuration denies", func(t *testing.T) {
-		p := compileSpec(t, shellSpec, policy.WithBaseline())
+		p := compileSpec(t, shellSpec, policy.WithLoader())
 		_, err := p.Decide(ctx, shellInvocation("rm -rf /"))
 		if !errors.Is(err, policy.ErrNotAllowed) {
 			t.Errorf("got %v, want %v", err, policy.ErrNotAllowed)
@@ -169,7 +169,7 @@ actions:
       permissions:
         - read_fs('/usr/lib')
 `
-		p := compileSpec(t, spec, policy.WithBaseline())
+		p := compileSpec(t, spec, policy.WithLoader())
 		_, err := p.Decide(ctx, policy.Command("/usr/bin/make"))
 		if !errors.Is(err, policy.ErrCannotExec) {
 			t.Fatalf("got %v, want %v", err, policy.ErrCannotExec)
@@ -189,7 +189,7 @@ actions:
         - exec_fs('/bin')
         - '!exec_file("/bin/zsh")'
 `
-		p := compileSpec(t, spec, policy.WithBaseline())
+		p := compileSpec(t, spec, policy.WithLoader())
 		if _, err := p.Decide(ctx, policy.Command("/bin/sh")); err != nil {
 			t.Errorf("a command the configuration permits: %v", err)
 		}
@@ -208,7 +208,7 @@ actions:
       permissions:
         - exec_file('/bin/sh')
 `
-		p := compileSpec(t, spec, policy.WithBaseline())
+		p := compileSpec(t, spec, policy.WithLoader())
 		// Granting /bin/sh alone is not enough, and the failure would name
 		// bash rather than sh, so the hint says so.
 		if _, err := p.Decide(ctx, policy.Command("/bin/zsh")); !strings.Contains(err.Error(), "bash") {
@@ -243,7 +243,7 @@ actions:
         - process('fork')
 `
 	bound := compileSpec(t, boundSpec)
-	p := compileSpec(t, spec, policy.WithBaseline(), policy.WithBound(bound))
+	p := compileSpec(t, spec, policy.WithLoader(), policy.WithBound(bound))
 
 	dec, err := p.Decide(ctx, policy.Command("/bin/sh", "-c", "true"))
 	if err != nil {
@@ -275,7 +275,7 @@ actions:
       permissions:
         - exec_fs('/')
 `)
-	refusing := compileSpec(t, spec, policy.WithBaseline(), policy.WithBound(narrow))
+	refusing := compileSpec(t, spec, policy.WithLoader(), policy.WithBound(narrow))
 	if _, err := refusing.Decide(ctx, policy.Command("/bin/sh")); !errors.Is(err, policy.ErrNotAllowed) {
 		t.Errorf("got %v, want %v", err, policy.ErrNotAllowed)
 	}
@@ -292,7 +292,7 @@ actions:
         - process('fork')
 `)
 	outerBound := compileSpec(t, boundSpec, policy.WithBound(innerBound))
-	nested := compileSpec(t, spec, policy.WithBaseline(), policy.WithBound(outerBound))
+	nested := compileSpec(t, spec, policy.WithLoader(), policy.WithBound(outerBound))
 	nestedDec, err := nested.Decide(ctx, policy.Command("/bin/sh", "-c", "true"))
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestWithoutABase(t *testing.T) {
 		t.Fatal(err)
 	}
 	if dec.Profile.SysctlRead {
-		t.Error("something added the baseline without being asked")
+		t.Error("something added a base without being asked")
 	}
 }
 
@@ -337,8 +337,7 @@ actions:
         - exec_fs('/bin')
         - signal('process-group')
 `
-	// No base, so what the profile carries is what the action granted:
-	// Baseline grants every signal, which would mask the check below.
+	// No base, so what the profile carries is what the action granted.
 	p := compileSpec(t, spec)
 	dec, err := p.Decide(context.Background(),
 		policy.Command("/bin/sh").WithEnv([]string{"PATH=/bin", "SECRET=no"}))
@@ -373,7 +372,7 @@ actions:
 	}
 
 	// Without the registry the function is not in the vocabulary at all.
-	if _, err := policy.Compile(ctx, cfg, policy.WithBaseline()); err == nil {
+	if _, err := policy.Compile(ctx, cfg, policy.WithLoader()); err == nil {
 		t.Error("expected an error for an unregistered function")
 	}
 
@@ -382,7 +381,7 @@ actions:
 		func(context.Context, ...any) (*markerPermission, error) {
 			return &markerPermission{}, nil
 		})
-	p, err := policy.Compile(ctx, cfg, policy.WithBaseline(), policy.WithRegistries(reg))
+	p, err := policy.Compile(ctx, cfg, policy.WithLoader(), policy.WithRegistries(reg))
 	if err != nil {
 		t.Fatal(err)
 	}

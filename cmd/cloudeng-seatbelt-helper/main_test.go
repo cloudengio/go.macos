@@ -79,7 +79,7 @@ func TestHelper(t *testing.T) {
 		Fork:  true,
 		Stdio: true,
 	}
-	p, err := seatbelt.Composition{Base: seatbelt.Baseline(), Grants: []seatbelt.Profile{grants}}.Profile()
+	p, err := seatbelt.Composition{Base: seatbelt.Loader(), Grants: []seatbelt.Profile{grants}}.Profile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestHelper(t *testing.T) {
 // anything when it cannot confine it. Running the command unconfined because
 // the policy did not arrive is the one outcome that must not happen.
 func TestHelperRefusals(t *testing.T) {
-	valid, err := seatbelt.Baseline().SBPL()
+	valid, err := seatbelt.Loader().SBPL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestHelperRefusals(t *testing.T) {
 // be named, which is what lets a caller pass descriptors of its own. With it
 // fixed at 3 the caller's first ExtraFiles entry was read as the profile.
 func TestHelperProfileFD(t *testing.T) {
-	p := seatbelt.Baseline()
+	p := seatbelt.Loader()
 	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/echo")}
 	p.Stdio = true
 	sbpl, err := p.SBPL()
@@ -182,9 +182,9 @@ func TestHelperProfileFD(t *testing.T) {
 // than to the resolved path, so a helper that took the program from argv[0]
 // would change what every command sees as its own name.
 func TestHelperPreservesArgv0(t *testing.T) {
-	// Baseline grants no exec, so the profile has to permit the shell, which
+	// Loader grants no exec, so the profile has to permit the shell, which
 	// re-execs itself as /bin/bash.
-	p := seatbelt.Baseline()
+	p := seatbelt.Loader()
 	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")}
 	p.Stdio = true
 	sbpl, err := p.SBPL()

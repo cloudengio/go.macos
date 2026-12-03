@@ -42,21 +42,25 @@ type options struct {
 type Option func(*options)
 
 // WithBase sets the profile every decision is composed onto: what a command
-// needs whatever the configuration says about it. Use [WithBaseline] for the
+// needs whatever the configuration says about it. Use [WithLoader] for the
 // measured one.
 //
 // Without a base, the profile a configuration describes is almost never one a
-// command can run under. A profile denies by default, and a dynamically linked
-// binary needs more to reach its own first instruction than any configuration
-// would think to state.
+// command can run under: a Go or Rust command dies before main for want of one
+// sysctl-read that no configuration would think to state. That is nearly the
+// whole of it, which is why the base is small.
 func WithBase(p seatbelt.Profile) Option {
 	return func(o *options) { o.base = p }
 }
 
-// WithBaseline sets the base to [seatbelt.Baseline], the profile a dynamically
-// linked binary was measured to need in order to start at all.
-func WithBaseline() Option {
-	return func(o *options) { o.base = seatbelt.Baseline() }
+// WithLoader sets the base to [seatbelt.Loader], which is what a dynamically
+// linked binary was measured to need in order to reach its own first
+// instruction and nothing else. Every other grant a command runs under then
+// comes from the configuration, including the reads - the profile this composes
+// is deny-by-default in every dimension, so a tool that loads a library or a
+// data file from outside the dyld shared cache needs the path named.
+func WithLoader() Option {
+	return func(o *options) { o.base = seatbelt.Loader() }
 }
 
 // WithBound clamps every decision by what bound grants for the same command
@@ -88,7 +92,7 @@ func WithRegistries(regs ...*permissions.Registry) Option {
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, files,
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+//	pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
 //
 // The expansion is how a policy names something known only at launch time -
 // the port a proxy was given, or the directory a task was told to work in -

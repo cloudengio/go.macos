@@ -300,7 +300,7 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 	// The decision is made against the command line as the agent wrote it,
 	// which is also what the rewritten command will be matched against when
 	// it reaches the run subcommand, so the two cannot disagree.
-	run := &runFlags{Config: resolvedFlags.Config, Bound: resolvedFlags.Bound, Shell: true, Baseline: true}
+	run := &runFlags{Config: resolvedFlags.Config, Bound: resolvedFlags.Bound, Shell: true, Loader: true}
 	dec, err := decisionFor(ctx, run, []string{c.command})
 	if err != nil {
 		// Every failure denies, whether it is the configuration refusing the

@@ -108,7 +108,7 @@ func TestSymlinkExecWithhold(t *testing.T) {
 	spec := "actions:\n  allow:\n    - match: '.'\n      permissions:\n" +
 		"        - exec_fs('" + dir + "')\n" +
 		"        - '!exec_file(\"" + linkBin + "\")'\n"
-	p := compileSpec(t, spec, policy.WithBaseline())
+	p := compileSpec(t, spec, policy.WithLoader())
 	if _, err := p.Decide(context.Background(), policy.Command(realBin)); !errors.Is(err, policy.ErrCannotExec) {
 		t.Errorf("realBin when linkBin is withheld: got %v, want %v", err, policy.ErrCannotExec)
 	}
@@ -130,7 +130,7 @@ actions:
         - exec_file('/usr/bin/git')
         - env_allow('^PATH$')
 `
-	p := compileSpec(t, directSpec, policy.WithBaseline())
+	p := compileSpec(t, directSpec, policy.WithLoader())
 	ctx := context.Background()
 
 	if _, err := p.Decide(ctx, policy.Invocation{}); err == nil {
@@ -219,7 +219,7 @@ actions:
         - env_allow('^PATH$', '^HOME$')
         - env_set('GIT_CONFIG_GLOBAL=/dev/null')
 `
-	p := compileSpec(f, fuzzSpec, policy.WithBaseline())
+	p := compileSpec(f, fuzzSpec, policy.WithLoader())
 	ctx := context.Background()
 	f.Fuzz(func(t *testing.T, line, envKey, envVal string) {
 		if envKey == "" || strings.ContainsAny(envKey, "=\x00") || strings.ContainsRune(envVal, 0) {

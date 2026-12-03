@@ -17,7 +17,7 @@
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+//	pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
 //
 //	dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))
 //	// dec.Profile is composed and checked; dec.Argv and dec.Env are what to run.

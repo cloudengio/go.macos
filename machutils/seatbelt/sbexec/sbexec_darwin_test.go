@@ -39,11 +39,37 @@ func writable(t *testing.T) string {
 }
 
 // testProfile returns a profile permissive enough to run the few binaries
-// these tests use, writing only under dir. It is not a model to copy: a real
-// profile would scope its reads.
+// these tests use, writing only under dir.
+//
+// The reads are what running a shell under a deny-default profile was measured
+// to need beyond [seatbelt.Loader]. None is guessable and none stops the shell
+// from running, which is the reason to name them here: each arrives as a
+// warning on stderr, and a warning on stderr is enough to fail a test that
+// compares a command's output.
+//
+//	/private/var/select is where /bin/sh looks up which shell it is to become.
+//	It is granted as a subtree because the entry there is a symbolic link and
+//	the link's own node has to be readable, which a rule naming the resolved
+//	path - /bin/bash - does not cover.
+//
+//	/bin and /usr/bin are read so that the shell can find a command on PATH.
+//	Exec permits running them; it does not permit the stat that locates them,
+//	and without it the shell reports "command not found".
+//
+//	The working directory and dir are read so that getcwd works. Write access
+//	to dir is not enough: getcwd reads the directories it walks.
+//
+//	/dev/fd is read so that a command can reach an inherited descriptor by
+//	path, which is what TestCallerExtraFilesKeepTheirNumbers has it do.
 func testProfile(t *testing.T, dir string) string {
 	t.Helper()
-	p := seatbelt.Baseline()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := seatbelt.Loader()
+	p.Read = seatbelt.Access{Allow: seatbelt.Subtree(
+		"/private/var/select", "/bin", "/usr/bin", "/dev/fd", cwd, dir)}
 	p.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/bin", "/usr/bin")}
 	p.Write = seatbelt.Access{Allow: seatbelt.Subtree(dir)}
 	s, err := p.SBPL()
@@ -377,12 +403,12 @@ func TestRefusals(t *testing.T) {
 
 // TestProfileForbiddingTheExec records what a profile that does not permit the
 // command looks like from the outside. The profile is applied before the exec,
-// so the exec is subject to it - and the caller gets Init's message and exit
-// status rather than a process that dies with nothing to say why.
+// so the exec is subject to it - and the caller gets this package's message
+// and exit status rather than a process that dies with nothing to say why.
 func TestProfileForbiddingTheExec(t *testing.T) {
-	// Baseline is what a dynamically linked binary needs to start. It permits
-	// no exec at all, which is the commonest way to write this mistake.
-	profile, err := seatbelt.Baseline().SBPL()
+	// Loader is what a dynamically linked binary needs in order to start. It
+	// permits no exec at all, which is the commonest way to write this mistake.
+	profile, err := seatbelt.Loader().SBPL()
 	if err != nil {
 		t.Fatal(err)
 	}

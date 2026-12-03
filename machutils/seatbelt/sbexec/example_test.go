@@ -20,7 +20,7 @@ import (
 // usual, run it. It is not run here because the profile names directories that
 // only a real one would.
 func ExampleRun() {
-	p := seatbelt.Baseline()
+	p := seatbelt.Loader()
 	p.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin")}
 	p.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")}
 	profile, err := p.SBPL()
@@ -40,7 +40,7 @@ func ExampleRun() {
 // what happens to the Cmd afterwards is the caller's business, and all of
 // os/exec still works on it.
 func ExampleConfine() {
-	profile, err := seatbelt.Baseline().SBPL()
+	profile, err := seatbelt.Loader().SBPL()
 	if err != nil {
 		log.Fatal(err)
 	}

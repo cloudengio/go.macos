@@ -109,9 +109,10 @@ own descriptors keep the numbers os/exec would have given them. And [Env] is
 added to os/exec.Cmd.Env.
 
 The appended descriptor is the caller's to close once the command has
-started, since os/exec does not close ExtraFiles. Run and Start do it;
-a caller using Confine directly should close the last element of
-cmd.ExtraFiles after Start returns.
+started (or if Start fails), since os/exec does not close ExtraFiles.
+Run and Start do it; a caller using Confine directly should close the last
+element of cmd.ExtraFiles after Start returns so the pipe writer goroutine
+can exit even on error.
 
 ### Func Run
 ```go

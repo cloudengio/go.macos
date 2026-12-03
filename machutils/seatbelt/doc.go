@@ -25,11 +25,12 @@
 // that to the proxy.
 //
 // Third, and least obviously: a profile applied before exec has to satisfy the
-// dynamic loader of the image that is about to replace the process, which
-// needs considerably more than an already running process does. A profile that
-// a running process applies to itself can be far tighter than one it can exec
-// under. [Baseline] grants what was measured to be enough to exec a
-// dynamically linked binary, and is deliberately broad.
+// dynamic loader of the image that is about to replace the process, as well as
+// the command itself. [Loader] is what that was measured to be, and it is
+// smaller than it is usually assumed to be - the system libraries come from the
+// dyld shared cache rather than being read from disk, so no read rule covers
+// them and none is needed. What a command then needs in order to do its work is
+// a grant it asks for, not something the loader exacts.
 //
 // The ways a profile can be wrong without saying so deserve their own warning,
 // because all of them end in EPERM with nothing to attribute it to, and two of

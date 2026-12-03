@@ -22,7 +22,7 @@ import (
 // Example shows a complete configuration taken through to the profile a
 // command would run under: the action is matched, the permissions it grants
 // become a profile, and the paths it withholds stay withheld even though the
-// baseline granted them.
+// base granted them.
 //
 // The port illustrates the case a pattern-matching permission model cannot
 // express at all. A process confined to a local proxy has to be given the one
@@ -55,7 +55,7 @@ actions:
         - process('fork', 'stdio')
 `
 	ctx := context.Background()
-	// WithBaseline is what a dynamically linked binary needs in order to start
+	// WithLoader is what a dynamically linked binary needs in order to start
 	// at all. It reads the whole filesystem, which is why the exclusions above
 	// are the part doing the work.
 	// Parsing belongs to the permissions package, expansion included: the
@@ -71,7 +71,7 @@ actions:
 	if err != nil {
 		log.Fatal(err)
 	}
-	pol, err := policy.Compile(ctx, cfg, policy.WithBaseline())
+	pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -164,11 +164,11 @@ actions:
 		log.Fatal(err)
 	}
 
-	bound := seatbelt.Baseline()
+	bound := seatbelt.Loader()
 	bound.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project")}
 	bound.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin", "/bin")}
 
-	profile, err := policy.Compose(seatbelt.Baseline(), dec, bound)
+	profile, err := policy.Compose(seatbelt.Loader(), dec, bound)
 	if err != nil {
 		log.Fatal(err)
 	}
