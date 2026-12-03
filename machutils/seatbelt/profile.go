@@ -303,63 +303,11 @@ var stdioDevices = []string{
 	"/dev/stdout", "/dev/stderr", "/dev/dtracehelper",
 }
 
-// Loader returns the profile a dynamically linked macOS binary was measured to
-// need in order to reach its own first instruction, and nothing else: no exec,
-// no writes, no network, no Mach lookups, no stdio devices and no process
-// capabilities beyond the one below. It is what belongs in a Composition's
-// Base; what a command may then do is a Grant, and what no command may exceed
-// is a Bound.
-//
-// It is one field, which is surprising enough to be worth saying why.
-//
-// SysctlRead is needed by any runtime that asks the kernel for the page size
-// before it reaches main, which is both of the ones measured here. Go dies with
-// "failed to get system page size"; Rust dies in its stack-guard setup with
-// "failed to allocate a guard page: Invalid argument", then aborts. /bin/echo
-// and /bin/sh start with it denied. It is granted here because its absence is
-// invisible in a C program and fatal in a Go or Rust one.
-//
-// Nothing else is needed, and the measurements are worth stating because each
-// one is a grant somebody would otherwise add:
-//
-// The loader needs no read rule for the system libraries. Everything under
-// /usr/lib and /System/Library that a normal binary links comes from the dyld
-// shared cache, which the kernel maps at exec time rather than the process
-// reading it, and no file rule governs that. A binary linking a library from
-// anywhere else - /opt/homebrew, a bundled framework - does need its path
-// granted to Read, since that one is read from disk.
-//
-// The loader needs no read rule for the binary itself. process-exec on the path
-// covers reading and mapping the main image.
-//
-// The loader needs no Mach lookups. This was the most surprising of them: a
-// process confined by (deny default) with no mach-lookup rule at all execs
-// /bin/echo, a Go binary, a cgo Go binary and /bin/sh, and gets git, make,
-// python3 and openssl far enough to produce their own output. Mach services are
-// needed by what a command does, not by how it starts, which matters because an
-// unrestricted MachSet is the widest grant this package can emit; see MachSet.
-//
-// It needs no Fork, ProcessInfo, POSIXShmRead, Signal or Stdio either. Those
-// are capabilities a command may want - anything that spawns a child needs Fork,
-// anything that opens /dev/tty needs Stdio - and wanting them is for the
-// command's own grant to say.
-//
-// The one filesystem rule the loader does need, a data read of the root
-// directory, is not here because it is not a decision: Profile.SBPL emits it
-// for any profile granting reads or exec. Without it a confined exec dies with
-// SIGABRT before producing any output. See writeFilesystem.
-//
-// Measured on macOS 27.2.1 (Darwin 27.2.0, arm64), by applying a profile and
-// exec'ing the binary, which is the shape every caller of this package uses.
-func Loader() Profile {
-	return Profile{SysctlRead: true}
-}
-
 // Composition builds the profile a command runs under. It is the only way
 // profiles compose, and the order is fixed because it is the whole of the
 // model rather than a parameter:
 //
-//	Base is what every command needs. Loader is what that is on macOS today.
+//	Base is what every command needs.
 //
 //	Grants are what this command needs, added to Base. Adding widens, so the
 //	result is only as narrow as the loosest grant, and a grant cannot be

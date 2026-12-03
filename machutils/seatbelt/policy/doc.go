@@ -17,7 +17,8 @@
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, []string{"policy.yaml"},
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
+//	loader, err := policy.Loader("/usr/bin/git")
+//	pol, err := policy.Compile(ctx, cfg, policy.WithInitialProfile(loader))
 //
 //	dec, err := pol.Decide(ctx, policy.Command("/usr/bin/git", "status"))
 //	// dec.Profile is composed and checked; dec.Argv and dec.Env are what to run.
@@ -26,7 +27,8 @@
 // package parses both dialects, from files or bytes, and expands ${NAME} as it
 // reads, which is how a policy names something known only at launch time. The
 // options here are the ones that pertain to building a policy from a parsed
-// configuration - the base, the bound, and any extra registries.
+// configuration - the base, the initial fragments, the bound, and any extra
+// registries.
 //
 // [Policy.Decide] matches the action, refuses a command the configuration
 // denies, composes the profile onto a base, clamps it by a bound, and checks

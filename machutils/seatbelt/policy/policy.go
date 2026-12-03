@@ -28,39 +28,48 @@ import (
 type Policy struct {
 	compiled *permissions.Policy
 	base     seatbelt.Profile
+	initial  []string
 	bound    *Policy
 }
 
 // options are the settings a Policy is built with.
 type options struct {
-	base  seatbelt.Profile
-	bound *Policy
-	extra []*permissions.Registry
+	base    seatbelt.Profile
+	initial []string
+	bound   *Policy
+	extra   []*permissions.Registry
 }
 
 // Option configures a Policy.
 type Option func(*options)
 
 // WithBase sets the profile every decision is composed onto: what a command
-// needs whatever the configuration says about it. Use [WithLoader] for the
-// measured one.
+// needs whatever the configuration says about it.
 //
-// Without a base, the profile a configuration describes is almost never one a
-// command can run under: a Go or Rust command dies before main for want of one
-// sysctl-read that no configuration would think to state. That is nearly the
-// whole of it, which is why the base is small.
+// A base is a [seatbelt.Profile], so it is composed and clamped like any other
+// grant. Use [WithInitialProfile] for what cannot be said as a Profile.
 func WithBase(p seatbelt.Profile) Option {
 	return func(o *options) { o.base = p }
 }
 
-// WithLoader sets the base to [seatbelt.Loader], which is what a dynamically
-// linked binary was measured to need in order to reach its own first
-// instruction and nothing else. Every other grant a command runs under then
-// comes from the configuration, including the reads - the profile this composes
-// is deny-by-default in every dimension, so a tool that loads a library or a
-// data file from outside the dyld shared cache needs the path named.
-func WithLoader() Option {
-	return func(o *options) { o.base = seatbelt.Loader() }
+// WithInitialProfile adds an SBPL fragment emitted ahead of everything the
+// configuration says, in the order the options were given. [Loader] returns
+// such a fragment; there will be others, for a Python installation, a
+// virtualenv or a Homebrew prefix.
+//
+// A fragment is SBPL text rather than a [seatbelt.Profile] because what a
+// runtime needs in order to start is not expressible as one: it names
+// operations the Profile type does not model and it is written, read and
+// reviewed as rules. The consequence is that a fragment is not composed and not
+// clamped - it is not a grant the configuration can reason about, only text
+// placed before the configuration's own rules. It goes first because SBPL is
+// last-match-wins, so anything the configuration denies still overrides it.
+//
+// A fragment must carry rules only. The (version 1) and (deny default) lines
+// are prepended once by [Decision.SBPL], since a fragment that carried them
+// could not be combined with another.
+func WithInitialProfile(fragment string) Option {
+	return func(o *options) { o.initial = append(o.initial, fragment) }
 }
 
 // WithBound clamps every decision by what bound grants for the same command
@@ -92,7 +101,8 @@ func WithRegistries(regs ...*permissions.Registry) Option {
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, files,
 //		cmdyaml.WithExpandMapping(os.Getenv))
-//	pol, err := policy.Compile(ctx, cfg, policy.WithLoader())
+//	loader, err := policy.Loader(path)
+//	pol, err := policy.Compile(ctx, cfg, policy.WithInitialProfile(loader))
 //
 // The expansion is how a policy names something known only at launch time -
 // the port a proxy was given, or the directory a task was told to work in -
@@ -118,7 +128,12 @@ func compile(ctx context.Context, cfg *permissions.Config, o options) (*Policy, 
 	if err != nil {
 		return nil, err
 	}
-	return &Policy{compiled: compiled, base: o.base, bound: o.bound}, nil
+	return &Policy{
+		compiled: compiled,
+		base:     o.base,
+		initial:  slices.Clone(o.initial),
+		bound:    o.bound,
+	}, nil
 }
 
 // Invocation is a command line to be decided on. It separates what the
@@ -185,6 +200,12 @@ type Decision struct {
 	// file governs both the kernel policy and the environment.
 	Env []string
 
+	// Initial are the SBPL fragments [WithInitialProfile] added, in the order
+	// they were given. [Decision.SBPL] emits them ahead of Profile's rules.
+	// They are not part of Profile and are neither composed nor clamped, so
+	// anything read off Profile alone does not account for them.
+	Initial []string
+
 	// Profile is what to apply: the base, plus what this action grants,
 	// clamped by the bound, with everything withheld removed. It has been
 	// checked to permit executing Argv[0].
@@ -197,9 +218,46 @@ type Decision struct {
 	Withheld []string
 }
 
-// SBPL renders the profile.
+// sbplHeader is what every rendered policy begins with, and the whole of what
+// a fragment must not contain. [seatbelt.Profile.SBPL] emits it, which is why
+// it is cut off and written again rather than written twice.
+const sbplHeader = "(version 1)\n(deny default)\n"
+
+// SBPL renders the whole policy: the version and deny-default lines, then each
+// fragment [WithInitialProfile] added, then the profile Decide composed.
+//
+// The order is what makes the result safe to assemble out of parts. SBPL is
+// last-match-wins, so a fragment cannot widen anything the configuration goes
+// on to deny, and the exclusions the profile renders last override every rule
+// above them whichever part wrote it.
 func (d *Decision) SBPL() (string, error) {
-	return d.Profile.SBPL()
+	rules, err := d.Profile.SBPL()
+	if err != nil {
+		return "", err
+	}
+	if len(d.Initial) == 0 {
+		return rules, nil
+	}
+	body, ok := strings.CutPrefix(rules, sbplHeader)
+	if !ok {
+		return "", fmt.Errorf("rendered profile does not begin with %q", sbplHeader)
+	}
+	out := &strings.Builder{}
+	out.WriteString(sbplHeader)
+	for i, fragment := range d.Initial {
+		// A fragment carrying a deny-default of its own is refused rather than
+		// stripped. It would compile, since a second (deny default) denies only
+		// what nothing after it grants - but it lands after the fragments
+		// before it and silently revokes them, which is the one mistake in
+		// assembling a profile out of parts that leaves no trace.
+		if strings.Contains(fragment, "(deny default)") {
+			return "", fmt.Errorf("initial profile %v carries a (deny default) of its own, which would revoke the fragments before it: fragments are rules only", i)
+		}
+		out.WriteString(strings.TrimRight(fragment, "\n"))
+		out.WriteString("\n")
+	}
+	out.WriteString(body)
+	return out.String(), nil
 }
 
 // Decide returns what the configuration says about inv, or an error saying why
@@ -259,6 +317,7 @@ func (p *Policy) Decide(ctx context.Context, inv Invocation) (*Decision, error) 
 		Action:   dec.Action,
 		Argv:     slices.Clone(inv.Argv),
 		Env:      slices.Clone(dec.Env),
+		Initial:  slices.Clone(p.initial),
 		Profile:  profile,
 		Granted:  granted,
 		Withheld: withheld,
