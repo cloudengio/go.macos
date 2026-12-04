@@ -15,12 +15,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"cloudeng.io/cmdutil/cmdconfig"
 )
 
 type hookFlags struct {
-	Config string `subcmd:"config,,configuration files as a comma separated list parsed in order; a .json extension selects JSON"`
-	Self   string `subcmd:"self,,absolute path to this binary to use in the rewritten command; the running executable by default"`
-	Decide bool   `subcmd:"decide-only,false,answer with a decision but do not rewrite the command; the harness then runs it unconfined and nothing is enforced"`
+	Config cmdconfig.FilesFlag `subcmd:"config,config.yaml,configuration files as a comma separated list; a name without a directory is looked for on the configuration search path and a .json or .env suffix says what a file is. Naming any file replaces the default rather than adding to it"`
+	Self   string              `subcmd:"self,,absolute path to this binary to use in the rewritten command; the running executable by default"`
+	Decide bool                `subcmd:"decide-only,false,answer with a decision but do not rewrite the command; the harness then runs it unconfined and nothing is enforced"`
 }
 
 // maxInput caps what is read from stdin. A hook payload carries a command line
@@ -197,20 +199,35 @@ func isShellSafeToken(s string) bool {
 	return s != "" && !strings.ContainsAny(s, " \t\n\r'\"\\$`|&;()<>")
 }
 
-func wrapPrefix(self string, fl *hookFlags, quoted bool) string {
+// shellPath is the shell a harness command line is run with. It is named here
+// rather than by the run subcommand because a command line is only a shell
+// line by virtue of having come from a harness, which is what this file knows
+// and run does not; and it is a constant rather than a flag because it has to
+// be a path the configuration's profile was written about, which a shell
+// chosen at run time could not be.
+const shellPath = "/bin/sh"
+
+// wrapPrefix is everything in a rewritten command line before the command
+// itself. The shell appears in it literally, so that the argv the run
+// subcommand will match and run is the argv written here: nothing is implied
+// and nothing is added later.
+func wrapPrefix(self, config string, quoted bool) string {
 	quote := func(s string) string {
 		if quoted {
 			return shellQuote(s)
 		}
 		return s
 	}
-	parts := []string{quote(self), "run", "--config=" + quote(fl.Config), "--shell", "--", ""}
+	// shellPath and -c are fixed tokens with nothing in them a shell would
+	// act on, so they are spelled the same way in both variants.
+	parts := []string{quote(self), "run", "--config=" + quote(config),
+		"--", shellPath, "-c", ""}
 	return strings.Join(parts, " ")
 }
 
 // wrap returns the command line that runs c.command under the run subcommand.
-func wrap(self string, fl *hookFlags, c toolCommand) string {
-	return wrapPrefix(self, fl, true) + shellQuote(c.command)
+func wrap(self, config string, c toolCommand) string {
+	return wrapPrefix(self, config, true) + shellQuote(c.command)
 }
 
 // alreadyWrapped reports whether a command line is one this hook produced for
@@ -219,13 +236,13 @@ func wrap(self string, fl *hookFlags, c toolCommand) string {
 // this it would wrap its own wrapper indefinitely. Checking the full prefix and
 // verifying the trailing argument is a single shell-quoted token prevents a
 // command from triggering abstention with altered flags or chained shell ops.
-func alreadyWrapped(self string, fl *hookFlags, command string) bool {
-	if rest, ok := strings.CutPrefix(command, wrapPrefix(self, fl, true)); ok {
+func alreadyWrapped(self, config, command string) bool {
+	if rest, ok := strings.CutPrefix(command, wrapPrefix(self, config, true)); ok {
 		_, ok := shellUnquote(rest)
 		return ok
 	}
-	if isShellSafeToken(self) && isShellSafeToken(fl.Config) {
-		if rest, ok := strings.CutPrefix(command, wrapPrefix(self, fl, false)); ok {
+	if isShellSafeToken(self) && isShellSafeToken(config) {
+		if rest, ok := strings.CutPrefix(command, wrapPrefix(self, config, false)); ok {
 			_, ok := shellUnquote(rest)
 			return ok
 		}
@@ -271,27 +288,22 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 	if !c.governs() {
 		return nil, nil
 	}
-	if fl.Config == "" {
-		return nil, errors.New("--config is required")
-	}
-	absConfig, err := absConfigList(fl.Config)
+	// Compiled before the already-wrapped check so that the rewritten command
+	// names the files that were actually read, which is also what that check
+	// has to compare against.
+	m, files, err := compile(ctx, &fl.Config)
 	if err != nil {
-		return nil, err
+		return reply(c, false, err.Error(), "")
 	}
-	resolvedFlags := &hookFlags{
-		Config: absConfig,
-		Self:   fl.Self,
-		Decide: fl.Decide,
-	}
-	if alreadyWrapped(self, resolvedFlags, c.command) {
+	config := strings.Join(files, ",")
+	if alreadyWrapped(self, config, c.command) {
 		return nil, nil
 	}
 
-	// Decided with the same flags the rewritten command will reach the run
+	// Decided on the same argv the rewritten command will reach the run
 	// subcommand with, so that this answer and what the kernel is eventually
 	// told cannot disagree.
-	run := &runFlags{Config: resolvedFlags.Config, Shell: true}
-	_, dec, err := evaluate(ctx, run, []string{c.command})
+	_, dec, err := evaluate(ctx, m, []string{shellPath, "-c", c.command})
 	if err != nil {
 		// Every failure denies, whether it is the configuration refusing the
 		// command (cmdperms.ErrNotAllowed) or the configuration failing to
@@ -300,14 +312,14 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 		return reply(c, false, err.Error(), "")
 	}
 
-	reason := fmt.Sprintf("action %q: confined by seatbelt", dec.Action)
-	if resolvedFlags.Decide {
+	reason := fmt.Sprintf("action %q: confined by seatbelt", dec.Action())
+	if fl.Decide {
 		// Without the rewrite the harness runs the command itself and nothing
 		// is enforced. It is offered for comparing against the harness's own
 		// decisions, not for use.
 		return reply(c, true, reason+" (not enforced: --decide-only)", "")
 	}
-	return reply(c, true, reason, wrap(self, resolvedFlags, c))
+	return reply(c, true, reason, wrap(self, config, c))
 }
 
 // executable returns the path to put in a rewritten command: the one given,

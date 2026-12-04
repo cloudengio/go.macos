@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -205,6 +206,206 @@ func DenyExec(paths ...Path) (string, error) {
 	return denyPathFragment("process-exec", paths)
 }
 
+// AllowReadRegex returns an SBPL fragment permitting file reads and executable
+// memory mappings for paths matching any of the specified regular expressions.
+func AllowReadRegex(patterns ...string) (string, error) {
+	return regexFragment("allow", "file-read* file-map-executable", patterns)
+}
+
+// AllowWriteRegex returns an SBPL fragment permitting file writes for paths
+// matching any of the specified regular expressions.
+func AllowWriteRegex(patterns ...string) (string, error) {
+	return regexFragment("allow", "file-write*", patterns)
+}
+
+// DenyReadRegex returns an SBPL fragment withholding file reads and executable
+// memory mappings for paths matching any of the specified regular expressions.
+func DenyReadRegex(patterns ...string) (string, error) {
+	return regexFragment("deny", "file-read* file-map-executable", patterns)
+}
+
+// DenyWriteRegex returns an SBPL fragment withholding file writes for paths
+// matching any of the specified regular expressions.
+func DenyWriteRegex(patterns ...string) (string, error) {
+	return regexFragment("deny", "file-write*", patterns)
+}
+
+// AllowExecRegex returns an SBPL fragment permitting process execution for
+// paths matching any of the specified regular expressions.
+func AllowExecRegex(patterns ...string) (string, error) {
+	return regexFragment("allow", "process-exec", patterns)
+}
+
+// DenyExecRegex returns an SBPL fragment withholding process execution for
+// paths matching any of the specified regular expressions.
+func DenyExecRegex(patterns ...string) (string, error) {
+	return regexFragment("deny", "process-exec", patterns)
+}
+
+var sbplQuoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+
+func regexFragment(verb, ops string, patterns []string) (string, error) {
+	if len(patterns) == 0 {
+		return "", fmt.Errorf("%w: at least one pattern is required", ErrInvalidRegex)
+	}
+	var allPatterns []string
+	var ancestorPaths []resolvedPath
+	for _, p := range patterns {
+		resolvedPat, anc, err := resolveRegexPattern(p)
+		if err != nil {
+			return "", err
+		}
+		allPatterns = append(allPatterns, p)
+		if resolvedPat != "" && resolvedPat != p {
+			allPatterns = append(allPatterns, resolvedPat)
+		}
+		if anc != nil {
+			ancestorPaths = append(ancestorPaths, *anc)
+		}
+	}
+	slices.Sort(allPatterns)
+	allPatterns = slices.Compact(allPatterns)
+	filters := make([]string, 0, len(allPatterns))
+	for _, p := range allPatterns {
+		filters = append(filters, formatRegexFilter(p))
+	}
+	var out strings.Builder
+	if verb == "allow" && len(ancestorPaths) > 0 {
+		slices.SortFunc(ancestorPaths, compareResolvedPaths)
+		ancestorPaths = slices.Compact(ancestorPaths)
+		writeAncestorAndLinkMetadata(&out, ancestorPaths)
+	}
+	fmt.Fprintf(&out, "(%s %s %s)\n", verb, ops, strings.Join(filters, " "))
+	return out.String(), nil
+}
+
+func resolveRegexPattern(pattern string) (string, *resolvedPath, error) {
+	if pattern == "" {
+		return "", nil, fmt.Errorf("%w: empty pattern", ErrInvalidRegex)
+	}
+	for _, r := range pattern {
+		if r < 0x20 || r == 0x7f {
+			return "", nil, fmt.Errorf("%w: %q contains control characters", ErrInvalidRegex, pattern)
+		}
+	}
+	if _, err := regexp.Compile(pattern); err != nil {
+		return "", nil, fmt.Errorf("%w %q: %v", ErrInvalidRegex, pattern, err)
+	}
+	prefix, suffix, ok := extractRegexPathPrefix(pattern)
+	if !ok {
+		return "", nil, nil
+	}
+	res, given, err := resolveRegexPrefix(prefix)
+	if err != nil {
+		return "", nil, nil
+	}
+	anc := &resolvedPath{resolved: res, given: given}
+	if given == "" {
+		return "", anc, nil
+	}
+	resolvedPrefix := regexp.QuoteMeta(res)
+	if strings.HasSuffix(prefix, "/") && !strings.HasSuffix(resolvedPrefix, "/") {
+		resolvedPrefix += "/"
+	}
+	return "^" + resolvedPrefix + suffix, anc, nil
+}
+
+func resolveRegexPrefix(prefix string) (string, string, error) {
+	cleaned := filepath.Clean(prefix)
+	if hasInvalidSBPLChars(cleaned, true) {
+		return "", "", ErrPathNotRepresentable
+	}
+	dir, tail := cleaned, ""
+	for {
+		resolved, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			out := filepath.Join(resolved, tail)
+			if hasInvalidSBPLChars(out, true) {
+				return "", "", ErrPathNotRepresentable
+			}
+			given := ""
+			if out != cleaned {
+				given = cleaned
+			}
+			return out, given, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+			return "", "", err
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return cleaned, "", nil
+		}
+		tail = filepath.Join(filepath.Base(dir), tail)
+		dir = parent
+	}
+}
+
+func extractRegexPathPrefix(pattern string) (prefix, rest string, ok bool) {
+	if !strings.HasPrefix(pattern, "^/") {
+		return "", "", false
+	}
+	var b strings.Builder
+	b.WriteByte('/')
+	lastSlashRaw := -1
+	lastSlashPath := ""
+	i := 2
+	for i < len(pattern) {
+		c := pattern[i]
+		if c == '\\' {
+			if i+1 >= len(pattern) || !isRegexEscapedLiteral(pattern[i+1]) {
+				break
+			}
+			b.WriteByte(pattern[i+1])
+			if pattern[i+1] == '/' {
+				lastSlashRaw = i + 2
+				lastSlashPath = b.String()
+			}
+			i += 2
+			continue
+		}
+		if isRegexMeta(c) {
+			break
+		}
+		b.WriteByte(c)
+		if c == '/' {
+			lastSlashRaw = i + 1
+			lastSlashPath = b.String()
+		}
+		i++
+	}
+	suffix := pattern[i:]
+	if suffix == "" || suffix[0] == '$' || suffix[0] == '/' || strings.HasPrefix(suffix, "(/") {
+		return b.String(), suffix, true
+	}
+	if lastSlashRaw > 2 {
+		return lastSlashPath, pattern[lastSlashRaw:], true
+	}
+	return "", "", false
+}
+
+func isRegexMeta(c byte) bool {
+	switch c {
+	case '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '|', '^', '$':
+		return true
+	}
+	return false
+}
+
+func isRegexEscapedLiteral(c byte) bool {
+	return isRegexMeta(c) || c == '\\' || c == '/' || c == '-' || c == ' '
+}
+
+func formatRegexFilter(pattern string) string {
+	// TinyScheme #"..." regex literals treat backslashes literally and terminate
+	// at the first '"', so patterns containing '"' use a quoted Scheme string
+	// with escaped backslashes and quotes instead.
+	if strings.ContainsRune(pattern, '"') {
+		return fmt.Sprintf(`(regex "%s")`, sbplQuoteEscaper.Replace(pattern))
+	}
+	return fmt.Sprintf(`(regex #"%s")`, pattern)
+}
+
 func allowPathFragment(ops string, paths []Path) (string, error) {
 	if len(paths) == 0 {
 		return "", ErrNoPaths
@@ -294,20 +495,22 @@ func resolvePaths(paths []Path) ([]resolvedPath, error) {
 			subtree:  p.Subtree,
 		})
 	}
-	slices.SortFunc(out, func(a, b resolvedPath) int {
-		if a.resolved != b.resolved {
-			return strings.Compare(a.resolved, b.resolved)
-		}
-		switch {
-		case a.subtree == b.subtree:
-			return strings.Compare(a.given, b.given)
-		case a.subtree:
-			return -1
-		default:
-			return 1
-		}
-	})
+	slices.SortFunc(out, compareResolvedPaths)
 	return slices.Compact(out), nil
+}
+
+func compareResolvedPaths(a, b resolvedPath) int {
+	if a.resolved != b.resolved {
+		return strings.Compare(a.resolved, b.resolved)
+	}
+	switch {
+	case a.subtree == b.subtree:
+		return strings.Compare(a.given, b.given)
+	case a.subtree:
+		return -1
+	default:
+		return 1
+	}
 }
 
 func resolvePath(path string) (string, string, error) {

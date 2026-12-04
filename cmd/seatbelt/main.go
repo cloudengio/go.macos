@@ -20,8 +20,10 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"cloudeng.io/cmdutil/subcmd"
+	"cloudeng.io/macos/cmd/seatbelt/internal/helper"
 )
 
 const cmdSpec = `name: seatbelt
@@ -30,8 +32,9 @@ summary: |-
 
   A configuration names actions, matched by regular expression against the argv
   of the command to be run, and the permissions each one is granted. The argv
-  matched is the argv run, so under --shell a pattern sees the leading
-  "/bin/sh -c" as well as the command line itself.
+  matched is the argv run, with nothing implied and nothing added: a shell
+  command line is passed as "/bin/sh -c <line>" and its pattern sees the shell
+  as well as the line.
 
   Matching is not a boundary and is not meant to be one: it selects a policy,
   and the kernel then enforces that policy on the syscalls the command makes,
@@ -58,6 +61,22 @@ commands:
     arguments:
       - <command>
       - <arguments>...
+  - name: install
+    summary: |-
+      configure an agent harness to run its pre-tool hook through this binary,
+      which is what puts the hook subcommand in the path of every command the
+      agent runs. Naming no target is an error rather than a no-op.
+  - name: helper
+    summary: |-
+      apply a profile read from a file descriptor and become the command. This
+      is for a caller that composes a profile itself and wants it applied to one
+      command: it takes no decisions and reads no configuration, and it can only
+      remove access from the process that runs it, never add any. A Go caller
+      needs none of it and should use the sbexec package, which re-execs the
+      calling program instead.
+    arguments:
+      - <command>
+      - <arguments>...
 `
 
 func cli() *subcmd.CommandSetYAML {
@@ -68,9 +87,18 @@ func cli() *subcmd.CommandSetYAML {
 	cmd.Set("run").MustRunner(runCmd, &runFlags{})
 	cmd.Set("hook").MustRunner(hookCmd, &hookFlags{})
 	cmd.Set("profile").MustRunner(profileCmd, &runFlags{})
+	cmd.Set("install").MustRunner(installCmd, &installFlags{})
+	cmd.Set("helper").MustRunner(helperCmd, &helper.Flags{})
 	return cmd
 }
 
 func main() {
+	// Before anything else: the helper subcommand is handed a profile on a
+	// descriptor agreed in advance, and that number only means anything while
+	// nothing else in this process has taken it. See helper.Capture.
+	if err := helper.Capture(os.Args[1:]); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
 	subcmd.Dispatch(context.Background(), cli())
 }

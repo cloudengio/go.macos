@@ -38,7 +38,7 @@ default denial.
 
 
 ## Variables
-### ErrPathNotAbsolute, ErrPathNotRepresentable, ErrNoPaths, ErrInvalidMachName, ErrInvalidPort, ErrUnsupportedEndpoint, ErrInvalidSignalTarget, ErrEmptyInvocation, ErrInvalidFragment
+### ErrPathNotAbsolute, ErrPathNotRepresentable, ErrNoPaths, ErrInvalidRegex, ErrInvalidMachName, ErrInvalidPort, ErrUnsupportedEndpoint, ErrInvalidSignalTarget, ErrEmptyInvocation, ErrInvalidFragment
 ```go
 // ErrPathNotAbsolute is returned when a filesystem rule is given a
 // relative path.
@@ -49,6 +49,10 @@ ErrPathNotRepresentable = errors.New("path cannot be represented in an SBPL rule
 // ErrNoPaths is returned when a filesystem fragment function is called
 // with no paths.
 ErrNoPaths = errors.New("at least one path is required")
+// ErrInvalidRegex is returned when a regex filesystem fragment function
+// receives no patterns, an empty or invalid pattern, or control characters
+// that cannot be represented in an SBPL rule.
+ErrInvalidRegex = errors.New("invalid regular expression")
 // ErrInvalidMachName is returned when a Mach global service name is empty
 // or contains characters not valid in an SBPL quoted string.
 ErrInvalidMachName = errors.New("invalid mach service name")
@@ -72,6 +76,13 @@ ErrInvalidFragment = errors.New("invalid SBPL fragment")
 
 
 ## Functions
+### Func AllowExecRegex
+```go
+func AllowExecRegex(patterns ...string) (string, error)
+```
+AllowExecRegex returns an SBPL fragment permitting process execution for
+paths matching any of the specified regular expressions.
+
 ### Func AllowRead
 ```go
 func AllowRead(paths ...Path) (string, error)
@@ -80,12 +91,26 @@ AllowRead returns an SBPL fragment permitting file reads and executable
 memory mappings for the specified paths, together with directory metadata
 traversal along their ancestors.
 
+### Func AllowReadRegex
+```go
+func AllowReadRegex(patterns ...string) (string, error)
+```
+AllowReadRegex returns an SBPL fragment permitting file reads and executable
+memory mappings for paths matching any of the specified regular expressions.
+
 ### Func AllowWrite
 ```go
 func AllowWrite(paths ...Path) (string, error)
 ```
 AllowWrite returns an SBPL fragment permitting file writes for the specified
 paths, together with directory metadata traversal along their ancestors.
+
+### Func AllowWriteRegex
+```go
+func AllowWriteRegex(patterns ...string) (string, error)
+```
+AllowWriteRegex returns an SBPL fragment permitting file writes for paths
+matching any of the specified regular expressions.
 
 ### Func Compose
 ```go
@@ -123,6 +148,13 @@ func DenyExec(paths ...Path) (string, error)
 DenyExec returns an SBPL fragment withholding process execution for the
 specified paths (naming both resolved and given spellings).
 
+### Func DenyExecRegex
+```go
+func DenyExecRegex(patterns ...string) (string, error)
+```
+DenyExecRegex returns an SBPL fragment withholding process execution for
+paths matching any of the specified regular expressions.
+
 ### Func DenyRead
 ```go
 func DenyRead(paths ...Path) (string, error)
@@ -130,12 +162,26 @@ func DenyRead(paths ...Path) (string, error)
 DenyRead returns an SBPL fragment withholding file reads and executable
 mappings for the specified paths (naming both resolved and given spellings).
 
+### Func DenyReadRegex
+```go
+func DenyReadRegex(patterns ...string) (string, error)
+```
+DenyReadRegex returns an SBPL fragment withholding file reads and executable
+memory mappings for paths matching any of the specified regular expressions.
+
 ### Func DenyWrite
 ```go
 func DenyWrite(paths ...Path) (string, error)
 ```
 DenyWrite returns an SBPL fragment withholding file writes for the specified
 paths (naming both resolved and given spellings).
+
+### Func DenyWriteRegex
+```go
+func DenyWriteRegex(patterns ...string) (string, error)
+```
+DenyWriteRegex returns an SBPL fragment withholding file writes for paths
+matching any of the specified regular expressions.
 
 ### Func Invocations
 ```go

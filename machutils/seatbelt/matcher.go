@@ -48,7 +48,7 @@ func Compile(ctx context.Context, cfg *permissions.Config) (*Matcher, error) {
 //
 // See cmdperms.Eval for which requests can be evaluated and what is returned
 // for one the configuration denies.
-func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, permissions.Decision, error) {
+func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, *permissions.Decision, error) {
 	return cmdperms.Eval(ctx, m.Policy, req, os.Environ())
 }
 
@@ -65,7 +65,7 @@ func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error {
 	if err != nil {
 		return err
 	}
-	return sbexec.Exec(profile, dec.Argv, dec.Env)
+	return sbexec.Exec(profile, dec.Argv(), dec.Env())
 }
 
 // Run runs req as a child of this process under what Eval decides for it,
@@ -98,6 +98,7 @@ func (m *Matcher) Run(ctx context.Context, req permissions.Request, cmd *exec.Cm
 	if cmd.Env != nil {
 		return ErrEnvNotFromPolicy
 	}
-	cmd.Path, cmd.Args, cmd.Env = dec.Argv[0], dec.Argv, dec.Env
+	argv := dec.Argv()
+	cmd.Path, cmd.Args, cmd.Env = argv[0], argv, dec.Env()
 	return sbexec.Run(profile, cmd)
 }

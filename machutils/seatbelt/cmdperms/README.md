@@ -10,11 +10,14 @@ enforces it.
 
 It provides two things:
 
-  - every function in [permissions.EssentialFuncs] that is not built in
-    to the permissions package itself: the six filesystem functions,
-    net_connect and signal. A program compiling a configuration must provide
-    all of them or refuse them by group, so that a configuration is never
-    accepted and its rules then ignored.
+  - every function in [permissions.EssentialFuncs] that is not built
+    in to the permissions package itself: net_connect and signal,
+    plus seatbelt implementations of read_regex, write_regex and
+    exec_regex (and via them read_glob, write_glob and exec_glob) ahead
+    of [permissions.DefaultRegistry] so they render as SBPL regex rules.
+    A program compiling a configuration must provide all of them or refuse
+    them by group, so that a configuration is never accepted and its rules
+    then ignored.
   - the functions implied by what cloudeng.io/macos/machutils/seatbelt/sbpl
     can express but the essential vocabulary does not name: mach_lookup and
     process. Mach is a macOS mechanism with no counterpart elsewhere, and
@@ -41,8 +44,6 @@ when it is compiled, rather than enforced as something narrower or wider. A
 rule quietly narrowed confines less than it says; one quietly widened grants
 what was never written. Neither is worth the convenience, because the whole
 value of a configuration is that reading it tells you what a command can do.
-
-The one function refused on every input is exec_fs: see [ErrCannotEnforce].
 
 # Usage
 
@@ -85,7 +86,7 @@ does.
 CapFork is the one that decides whether a command can run another program
 at all, so a configuration naming it is granting more than it may look like.
 Note that fork alone starts nothing: a profile also has to name the
-executable, through exec_file.
+executable, through exec_glob or exec_regex.
 
 The set is coarser than the SBPL operations behind it, because the fragments
 are what this package can emit and they are bundles. CapRuntime covers
@@ -143,20 +144,14 @@ KindProcess is the kind of request a process capability permission answers.
 ```go
 // ErrCannotEnforce is returned for a permission whose argument says more
 // than SBPL can express: outbound access to a host that is not the
-// loopback interface, for instance, or a subtree of executables.
+// loopback interface, for instance.
 //
 // It is an error rather than a narrowing because a configuration is only
 // portable if what it names is either enforced as written or refused.
 //
-// Two functions carry it today. net_connect refuses any target that is not
-// a named TCP port on the loopback interface, because the host part of an
-// SBPL network address can only be written as * or localhost and there are
-// no port ranges. exec_fs is refused on every input: the operation needed
-// is process-exec over a subpath filter, which SBPL supports and the sbpl
-// package does not yet emit, so an exec_fs grant has nothing to render. It
-// still compiles, because the ! form renders through DenyExec, which does
-// accept subtrees - so exec_fs can be withheld but not granted, and the
-// error arrives when a decision tries to grant it.
+// net_connect refuses any target that is not a named TCP port on the
+// loopback interface, because the host part of an SBPL network address can
+// only be written as * or localhost and there are no port ranges.
 ErrCannotEnforce = errors.New("permission cannot be enforced by an SBPL profile")
 // ErrCannotWithhold is returned for a permission written with the ! form
 // that SBPL has no way to express as an exclusion. A profile can withhold
@@ -178,7 +173,7 @@ ErrCannotWithhold = errors.New("permission cannot be withheld by an SBPL profile
 ErrUnknownCapability = errors.New("unknown process capability")
 // ErrNoArguments is returned by a permission function called with no
 // arguments, which never means what it would have to mean to be useful:
-// read_fs() names no tree, process() names no capability.
+// read_regex() names no pattern, process() names no capability.
 ErrNoArguments = errors.New("at least one argument is required")
 // ErrNotAllowed is returned by [Eval] for a request the configuration
 // denies, since there is no profile for a command that is not permitted to
@@ -188,7 +183,7 @@ ErrNotAllowed = errors.New("the request is not allowed")
 // ErrUnsupportedRequest is returned by [Eval] for a request that names no
 // command line, and so nothing a profile can be rendered for. The other
 // request kinds are questions about a decision already taken; ask them
-// with [permissions.Decision.Check].
+// with [permissions.Decision.Permits].
 ErrUnsupportedRequest = errors.New("no SBPL can be rendered for this request kind")
 // ErrNoCommand is returned by [Eval] and [SBPL] when the request or
 // decision carries an empty Argv.
@@ -211,14 +206,14 @@ accepts.
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error)
 ```
 Compile compiles cfg against the registries a seatbelt policy needs:
-[permissions.DefaultRegistry] for the action and environment functions and
-[Registry] for the rest, plus any extra a caller has of its own. Those two
-satisfy [permissions.VerifyEssentialFuncs], which Config.Compile requires
-before it compiles anything.
+[Registry] first (so seatbelt handles read_regex and write_regex, and via
+them read_glob and write_glob), followed by [permissions.DefaultRegistry]
+for the action and environment functions, plus any extra a caller has of its
+own.
 
 ### Func Eval
 ```go
-func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, permissions.Decision, error)
+func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, *permissions.Decision, error)
 ```
 Eval matches req against pol and returns the SBPL the request should run
 under, together with the decision that produced it.
@@ -248,9 +243,9 @@ want that instead.
 
 ### Func SBPL
 ```go
-func SBPL(dec permissions.Decision) (string, error)
+func SBPL(dec *permissions.Decision) (string, error)
 ```
-SBPL renders dec as a complete profile: the loader fragment for Argv[0]
+SBPL renders dec as a complete profile: the loader fragment for Argv()[0]
 first, then what each granted permission renders, then what each withheld
 one does.
 

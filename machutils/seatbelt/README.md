@@ -112,7 +112,7 @@ as it reads, which is how a policy names something known only at launch time
 ### Methods
 
 ```go
-func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, permissions.Decision, error)
+func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, *permissions.Decision, error)
 ```
 Eval returns the SBPL req should run under, and the decision that produced
 it. It is [cmdperms.Eval] against this process's own environment, which the

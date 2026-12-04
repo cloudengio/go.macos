@@ -64,30 +64,29 @@ permissions:
   shell:
     # The shell re-execs itself as /bin/bash, so a profile naming only the
     # binary that was asked for aborts it during exec.
-    - exec_file('/bin/sh', '/bin/bash')
+    - exec_glob('/bin/sh', '/bin/bash')
     # What a shell needs to read, none of it guessable: /private/var/select is
     # where it looks up which shell to become, and /bin and /usr/bin are how it
     # finds a command on PATH - exec permits running one but not the stat that
     # locates it.
-    - read_fs('/private/var/select', '/bin', '/usr/bin')
+    - read_glob('/private/var/select/**', '/bin/**', '/usr/bin/**')
     - process('fork', 'stdio')
     - env_allow('^PATH$', '^HOME$')
 
-actions:
-  deny:
-    - name: no-push
-      match: '^/bin/sh -c git\s+push\b'
-  allow:
-    - name: build
-      match: '^/bin/sh -c :\s*policy-test;'
-      permissions:
-        - use('shell')
-        # The workspace is readable and one file in it is not, which is what
-        # makes the exclusion below the thing being tested rather than the
-        # absence of a grant.
-        - read_fs('%v')
-        - write_fs('%v')
-        - '!read_file("%v")'
+deny:
+  - name: no-push
+    match: '^/bin/sh -c git\s+push\b'
+allow:
+  - name: build
+    match: '^/bin/sh -c :\s*policy-test;'
+    permissions:
+      - use('shell')
+      # The workspace is readable and one file in it is not, which is what
+      # makes the exclusion below the thing being tested rather than the
+      # absence of a grant.
+      - read_glob('%v/**')
+      - write_glob('%v/**')
+      - '!read_glob("%v")'
 `, dir, writable, filepath.Join(dir, "credentials"))
 	config = filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
@@ -117,7 +116,7 @@ func TestRun(t *testing.T) {
 			`cat %v/credentials >/dev/null 2>&1 || echo blocked-credentials`,
 		writable, dir, dir)
 
-	stdout, stderr, err := run(t, "run", "--config="+config, "--shell", "--", marker+" "+script)
+	stdout, stderr, err := run(t, "run", "--config="+config, "--", "/bin/sh", "-c", marker+" "+script)
 	if err != nil {
 		t.Fatalf("%v (stderr: %v)", err, stderr)
 	}
@@ -131,6 +130,7 @@ func TestRun(t *testing.T) {
 // TestRunRefusals verifies that every way a command can fail to be permitted
 // stops it before it runs, rather than running it unconfined.
 func TestRunRefusals(t *testing.T) {
+	t.Chdir(t.TempDir())
 	_, _, config := workspace(t)
 	for _, tc := range []struct {
 		name string
@@ -138,17 +138,17 @@ func TestRunRefusals(t *testing.T) {
 		want string
 	}{
 		{"a command line matched by a deny action",
-			[]string{"run", "--config=" + config, "--shell", "--", "git push origin"},
+			[]string{"run", "--config=" + config, "--", "/bin/sh", "-c", "git push origin"},
 			`denied by action "no-push"`},
 		{"a command line no action matches",
-			[]string{"run", "--config=" + config, "--shell", "--", "curl https://example.com"},
+			[]string{"run", "--config=" + config, "--", "/bin/sh", "-c", "curl https://example.com"},
 			"no matching allow action"},
 		{"no configuration at all",
-			[]string{"run", "--shell", "--", "build echo hi"},
-			"--config is required"},
+			[]string{"run", "--", "/bin/sh", "-c", "build echo hi"},
+			"no configuration file"},
 		{"a configuration that does not exist",
-			[]string{"run", "--config=/nonexistent.yaml", "--shell", "--", "build echo hi"},
-			"no such file"},
+			[]string{"run", "--config=/nonexistent.yaml", "--", "/bin/sh", "-c", "build echo hi"},
+			"not found in any of"},
 	} {
 		stdout, stderr, err := run(t, tc.args...)
 		if err == nil {
@@ -175,19 +175,18 @@ func TestRunRefusals(t *testing.T) {
 func TestRunUnderAConfigurationGrantingNoExec(t *testing.T) {
 	dir := t.TempDir()
 	spec := `
-actions:
-  allow:
-    - name: build
-      match: '^/bin/sh -c build\b'
-      permissions:
-        - process('fork', 'stdio')
-        - write_fs('/private/tmp')
+allow:
+  - name: build
+    match: '^/bin/sh -c build\b'
+    permissions:
+      - process('fork', 'stdio')
+      - write_glob('/private/tmp/**')
 `
 	config := filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err := run(t, "run", "--config="+config, "--shell", "--", "build echo hi")
+	stdout, stderr, err := run(t, "run", "--config="+config, "--", "/bin/sh", "-c", "build echo hi")
 	if err == nil {
 		t.Fatalf("expected a failure, got stdout %q", stdout)
 	}
@@ -203,7 +202,7 @@ actions:
 // printed without running it, together with the configuration it came from.
 func TestProfile(t *testing.T) {
 	_, writable, config := workspace(t)
-	stdout, stderr, err := run(t, "profile", "--config="+config, "--shell", "--", marker+" echo hi")
+	stdout, stderr, err := run(t, "profile", "--config="+config, "--", "/bin/sh", "-c", marker+" echo hi")
 	if err != nil {
 		t.Fatalf("%v (stderr: %v)", err, stderr)
 	}
@@ -213,11 +212,10 @@ func TestProfile(t *testing.T) {
 	}
 	for _, want := range []string{
 		"; action: build",
-		"; allowed: exec_file('/bin/sh', '/bin/bash')",
-		"; denied: read_file(",
+		"; denied: read_regex(",
 		"; env: PATH",
 		"(deny default)",
-		fmt.Sprintf(`(allow file-write* (subpath %q))`, resolved),
+		fmt.Sprintf(`(allow file-write* (regex #"^%s(/.*)?$")`, resolved),
 		"(deny file-read* file-map-executable",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -293,7 +291,7 @@ func TestHookClaudeCode(t *testing.T) {
 		t.Errorf("got reason %q, want it to name the action", got.PermissionDecisionReason)
 	}
 	rewritten := got.UpdatedInput["command"]
-	for _, want := range []string{binary, " run ", "--config=", "--shell", "'" + marker + " echo hi'"} {
+	for _, want := range []string{binary, " run ", "--config=", "-- /bin/sh -c", "'" + marker + " echo hi'"} {
 		if !strings.Contains(rewritten, want) {
 			t.Errorf("got %q, want it to contain %q", rewritten, want)
 		}
@@ -343,7 +341,7 @@ func TestHookAntigravity(t *testing.T) {
 		t.Errorf("got %q, want allow (%v)", reply.Decision, reply.Reason)
 	}
 	rewritten := reply.Overwrite["CommandLine"]
-	for _, want := range []string{binary, " run ", "--shell", "'" + marker + " echo hi'"} {
+	for _, want := range []string{binary, " run ", "-- /bin/sh -c", "'" + marker + " echo hi'"} {
 		if !strings.Contains(rewritten, want) {
 			t.Errorf("got %q, want it to contain %q", rewritten, want)
 		}
@@ -357,7 +355,7 @@ func TestHookAntigravity(t *testing.T) {
 func TestHookDenials(t *testing.T) {
 	_, _, config := workspace(t)
 	broken := filepath.Join(t.TempDir(), "broken.yaml")
-	if err := os.WriteFile(broken, []byte("actions:\n  allow:\n    - match: '('\n"), 0600); err != nil {
+	if err := os.WriteFile(broken, []byte("allow:\n  - match: '('\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -434,9 +432,9 @@ func TestHookAbstains(t *testing.T) {
 			},
 		}},
 		{"a command already rewritten by this hook",
-			claudePayload(binary + " run --config=" + config + " --shell -- '" + marker + " echo hi'")},
+			claudePayload(binary + " run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi'")},
 		{"a quoted command already rewritten by this hook",
-			claudePayload("'" + binary + "' run --config='" + config + "' --shell -- '" + marker + " echo '\\''hi'\\'''")},
+			claudePayload("'" + binary + "' run --config='" + config + "' -- /bin/sh -c '" + marker + " echo '\\''hi'\\'''")},
 	} {
 		if got := hookReply(t, config, tc.payload, "--self="+binary); got != "" {
 			t.Errorf("%v: got %q, want no answer at all", tc.name, got)
@@ -450,11 +448,11 @@ func TestHookAbstains(t *testing.T) {
 		command string
 	}{
 		{"a wrapped command naming a different config",
-			binary + " run --config=/tmp/other.yaml --shell -- '" + marker + " echo hi'"},
+			binary + " run --config=/tmp/other.yaml -- /bin/sh -c '" + marker + " echo hi'"},
 		{"a wrapped command with trailing shell operators",
-			binary + " run --config=" + config + " --shell -- '" + marker + " echo hi' && echo pwned"},
+			binary + " run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi' && echo pwned"},
 		{"a command sharing only a binary path prefix",
-			binary + "-evil run --config=" + config + " --shell -- '" + marker + " echo hi'"},
+			binary + "-evil run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi'"},
 	} {
 		var reply struct {
 			HookSpecificOutput struct {
@@ -474,20 +472,20 @@ func TestHookAbstains(t *testing.T) {
 // TestProfileMultiConfigAndJSON verifies comma-separated config files, JSON
 // configs, and direct command resolution.
 func TestProfileMultiConfigAndJSON(t *testing.T) {
+	t.Chdir(t.TempDir())
 	dir, _, config := workspace(t)
 	extra := filepath.Join(dir, "extra.yaml")
 	if err := os.WriteFile(extra, []byte(`
-actions:
-  allow:
-    - name: extra-echo
-      match: '^/bin/echo\b'
-      permissions:
-        - exec_file('/bin/echo')
-        - write_fs('`+dir+`')
+allow:
+  - name: extra-echo
+    match: '^/bin/echo\b'
+    permissions:
+      - exec_glob('/bin/echo')
+      - write_glob('`+dir+`/**')
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Direct invocation (no --shell) with comma-separated configs. The second
+	// Direct invocation of a binary (no shell) with comma-separated configs. The second
 	// file adds an action the first does not have, which is what reading them
 	// in order is for.
 	stdout, stderr, err := run(t, "profile",
@@ -500,7 +498,7 @@ actions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (subpath %q))`, resolvedDir)) {
+	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (regex #"^%s(/.*)?$")`, resolvedDir)) {
 		t.Errorf("the write grant from the second config file is missing:\n%s", stdout)
 	}
 	// The loader fragment is always emitted: a profile without it aborts the
@@ -512,15 +510,13 @@ actions:
 	// JSON configuration file.
 	jsonCfg := filepath.Join(dir, "policy.json")
 	if err := os.WriteFile(jsonCfg, []byte(`{
-  "actions": {
-    "allow": [
-      {
-        "name": "json-echo",
-        "match": "^/bin/echo\\b",
-        "permissions": ["exec_file('/bin/echo')"]
-      }
-    ]
-  }
+  "allow": [
+    {
+      "name": "json-echo",
+      "match": "^/bin/echo\\b",
+      "permissions": ["exec_glob('/bin/echo')"]
+    }
+  ]
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -568,15 +564,14 @@ func TestHookQuoting(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "written")
 	spec := fmt.Sprintf(`
-actions:
-  allow:
-    - name: build
-      match: '^/bin/sh -c :\s*policy-test;'
-      permissions:
-        - exec_file('/bin/sh', '/bin/bash')
-        - process('fork', 'stdio')
-        - env_allow('^PATH$')
-        - write_fs('%v')
+allow:
+  - name: build
+    match: '^/bin/sh -c :\s*policy-test;'
+    permissions:
+      - exec_glob('/bin/sh', '/bin/bash')
+      - process('fork', 'stdio')
+      - env_allow('^PATH$')
+      - write_glob('%v/**')
 `, dir)
 	config := filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
@@ -606,5 +601,49 @@ actions:
 	}
 	if got, want := string(written), "it's "; !strings.HasPrefix(got, want) {
 		t.Errorf("got %q, want it to start with %q", got, want)
+	}
+}
+
+func TestProfileGlobFlags(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := filepath.Join(dir, "policy.yaml")
+	if err := os.WriteFile(cfg, []byte(`
+allow:
+  - name: ls
+    match: '^/bin/ls\b'
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := run(t, "profile",
+		"--config="+cfg,
+		"--read=./**",
+		"--read=*.go",
+		"--write=out/**",
+		"--", "/bin/ls")
+	if err != nil {
+		t.Fatalf("profile with --read/--write: %v (stderr: %s)", err, stderr)
+	}
+	for _, want := range []string{
+		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s(/.*)?$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s/[^/]*\.go$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-write* (regex #"^%s/out(/.*)?$")`, resolvedDir),
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("missing %q in profile:\n%s", want, stdout)
+		}
+	}
+
+	for _, bad := range []string{"", "a/**/b"} {
+		if _, _, err := run(t, "profile", "--config="+cfg, "--read="+bad, "--", "/bin/ls"); err == nil {
+			t.Errorf("expected error for invalid --read=%q", bad)
+		}
 	}
 }

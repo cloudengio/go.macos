@@ -13,123 +13,93 @@ import (
 	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
-// filePermission is the compiled form of the six filesystem permission
-// functions named by [permissions.FileFuncs]: a set of paths in one of the three
-// filesystem dimensions, named either exactly (the _file forms) or as a tree
-// (the _fs forms).
-//
-// The paths are held as written and resolved on use, by [sbpl.AllowRead] and
-// friends when rendering and by [sbpl.Covers] when matching, because the
-// kernel matches the paths it resolves rather than the ones a configuration
-// spells.
-type filePermission struct {
-	op      string
-	fn      string
-	args    []string
-	subtree bool
-	paths   []sbpl.Path
+// fileRegexPermission is the compiled form of the filesystem permission
+// functions named by [permissions.FileFuncs] (read_regex, write_regex and
+// exec_regex, and via them read_glob, write_glob and exec_glob).
+type fileRegexPermission struct {
+	op       string
+	fn       string
+	patterns []string
+	regexes  []permissions.FileRegex
 }
 
-// Kind returns the kind of filesystem access this permission governs, which is
-// one of [permissions.KindFileRead], [permissions.KindFileWrite] or
+// Kind returns [permissions.KindFileRead], [permissions.KindFileWrite], or
 // [permissions.KindFileExec].
-func (p *filePermission) Kind() string { return p.op }
+func (p *fileRegexPermission) Kind() string { return p.op }
 
 // String renders the permission as the expression it was written as.
-func (p *filePermission) String() string { return expr(p.fn, p.args) }
+func (p *fileRegexPermission) String() string { return expr(p.fn, p.patterns) }
 
-// Match reports whether req names a path this permission covers.
-func (p *filePermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
+// Match reports whether req names a path matching any configured pattern.
+func (p *fileRegexPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
 	r, ok := req.(permissions.FileRequest)
 	if !ok || r.Op != p.op {
 		return false, "", nil
 	}
-	covered, err := sbpl.Covers(p.paths, r.Path)
-	if err != nil || !covered {
-		return false, "", err
+	for _, re := range p.regexes {
+		if re.Matches(r.Path) {
+			return true, p.String(), nil
+		}
 	}
-	return true, p.String(), nil
+	return false, "", nil
 }
 
-// Allow renders the rules permitting this access.
-//
-// Read grants carry file-map-executable alongside file-read*, because loading
-// a library is a read in the essential vocabulary and two separate SBPL
-// operations here; a read grant that omitted the mapping would let a program
-// open a dylib and not link it.
-func (p *filePermission) Allow() (string, error) {
+// Allow renders the SBPL rules permitting access to paths matching any regex.
+func (p *fileRegexPermission) Allow() (string, error) {
 	switch p.op {
 	case permissions.KindFileRead:
-		return sbpl.AllowRead(p.paths...)
+		return sbpl.AllowReadRegex(p.patterns...)
 	case permissions.KindFileWrite:
-		return sbpl.AllowWrite(p.paths...)
+		return sbpl.AllowWriteRegex(p.patterns...)
 	case permissions.KindFileExec:
-		if p.subtree {
-			// See ErrCannotEnforce. The rule this needs is process-exec over a
-			// (subpath ...) filter, which SBPL accepts and sbpl.Invocations
-			// does not emit - it takes exact paths only.
-			return "", fmt.Errorf("%v: %w: %v: a profile names the executables it permits one at a time",
-				p.fn, ErrCannotEnforce, p)
-		}
-		return sbpl.Invocations(false, p.args...)
+		return sbpl.AllowExecRegex(p.patterns...)
 	}
 	return "", fmt.Errorf("%v: unknown filesystem kind %q", p.fn, p.op)
 }
 
-// Deny renders the rules withholding this access. Every filesystem
-// dimension can be withheld, including the exec subtree that cannot be
-// granted, because an exclusion names paths and SBPL's deny filters accept a
-// subpath as readily as a literal.
-func (p *filePermission) Deny() (string, error) {
-	rules, err := denyFragment(p.op, p.paths)
+// Deny renders the SBPL rules withholding access to paths matching any regex.
+func (p *fileRegexPermission) Deny() (string, error) {
+	rules, err := denyRegexFragment(p.op, p.patterns)
 	if err != nil {
 		return "", fmt.Errorf("%v: %w", p.fn, err)
 	}
 	return rules, nil
 }
 
-// denyFragment renders the exclusion for one filesystem dimension. It is
-// shared with fileFactory, which uses it to validate paths.
-func denyFragment(kind string, paths []sbpl.Path) (string, error) {
+func denyRegexFragment(kind string, patterns []string) (string, error) {
 	switch kind {
 	case permissions.KindFileRead:
-		return sbpl.DenyRead(paths...)
+		return sbpl.DenyReadRegex(patterns...)
 	case permissions.KindFileWrite:
-		return sbpl.DenyWrite(paths...)
+		return sbpl.DenyWriteRegex(patterns...)
 	case permissions.KindFileExec:
-		return sbpl.DenyExec(paths...)
+		return sbpl.DenyExecRegex(patterns...)
 	}
 	return "", fmt.Errorf("unknown filesystem kind %q", kind)
 }
 
-// fileFactory returns a factory for one of the filesystem permission
-// functions. It is built from a [permissions.EssentialFunc] rather than from
-// literals so that a function added to the essential vocabulary is either
-// provided here or fails this package's own tests.
-func fileFactory(f permissions.EssentialFunc) registry.New[*filePermission] {
-	return func(_ context.Context, args ...any) (*filePermission, error) {
-		paths, err := stringArgs(f.Name, args)
+func fileRegexFactory(f permissions.EssentialFunc) registry.New[*fileRegexPermission] {
+	return func(_ context.Context, args ...any) (*fileRegexPermission, error) {
+		patterns, err := stringArgs(f.Name, args)
 		if err != nil {
 			return nil, err
 		}
-		fragments := sbpl.Literal(paths...)
-		if f.Subtree {
-			fragments = sbpl.Subtree(paths...)
+		regexes := make([]permissions.FileRegex, 0, len(patterns))
+		for _, pat := range patterns {
+			re, err := permissions.ParseFileRegex(pat)
+			if err != nil {
+				return nil, fmt.Errorf("%v: %w", f.Name, err)
+			}
+			regexes = append(regexes, re)
 		}
-		// Validated here, while the configuration is still in hand and there
-		// is somewhere to print the answer, rather than when a command is
-		// about to run. Through the deny builder because that is the one
-		// which accepts every shape this function can be given, a subtree of
-		// executables included.
-		if _, err := denyFragment(f.Kind, fragments); err != nil {
+		if _, err := denyRegexFragment(f.Kind, patterns); err != nil {
 			return nil, fmt.Errorf("%v: %w", f.Name, err)
 		}
-		return &filePermission{
-			op:      f.Kind,
-			fn:      f.Name,
-			args:    paths,
-			subtree: f.Subtree,
-			paths:   fragments,
+		return &fileRegexPermission{
+			op:       f.Kind,
+			fn:       f.Name,
+			patterns: patterns,
+			regexes:  regexes,
 		}, nil
 	}
 }

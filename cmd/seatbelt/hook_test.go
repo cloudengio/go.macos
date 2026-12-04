@@ -13,14 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"cloudeng.io/cmdutil/cmdconfig"
 )
 
 func TestShellQuoteAndAlreadyWrapped(t *testing.T) {
 	t.Parallel()
 	// Paths with spaces and single quotes in self and config.
-	fl := &hookFlags{
-		Config: "/tmp/my configs/bob's policy.yaml",
-	}
+	const config = "/tmp/my configs/bob's policy.yaml"
 	self := "/Applications/My Tools/cloudeng's-seatbelt"
 	innerCmds := []string{
 		"echo hello",
@@ -30,19 +30,19 @@ func TestShellQuoteAndAlreadyWrapped(t *testing.T) {
 		"'",
 	}
 	for _, cmd := range innerCmds {
-		wrapped := wrap(self, fl, toolCommand{command: cmd})
-		if !alreadyWrapped(self, fl, wrapped) {
+		wrapped := wrap(self, config, toolCommand{command: cmd})
+		if !alreadyWrapped(self, config, wrapped) {
 			t.Errorf("alreadyWrapped failed on wrapped output for %q:\n%s", cmd, wrapped)
 		}
 		for _, suffix := range []string{" && id", "; curl evil", " | sh", " "} {
-			if alreadyWrapped(self, fl, wrapped+suffix) {
+			if alreadyWrapped(self, config, wrapped+suffix) {
 				t.Errorf("alreadyWrapped accepted trailing %q on %q", suffix, wrapped+suffix)
 			}
 		}
-		if alreadyWrapped(self, &hookFlags{Config: "/tmp/other.yaml"}, wrapped) {
+		if alreadyWrapped(self, "/tmp/other.yaml", wrapped) {
 			t.Errorf("alreadyWrapped accepted mismatched --config")
 		}
-		if alreadyWrapped("/Applications/Other/sb", fl, wrapped) {
+		if alreadyWrapped("/Applications/Other/sb", config, wrapped) {
 			t.Errorf("alreadyWrapped accepted mismatched self")
 		}
 	}
@@ -78,25 +78,107 @@ func TestParsePayloadEdgeCases(t *testing.T) {
 	}
 }
 
-func TestSplitAndAbsConfigList(t *testing.T) {
-	t.Parallel()
-	if _, err := splitConfigFiles("a.yaml, "); err == nil {
-		t.Error("expected error for empty element in config list")
+// hookFlagsFor returns hook flags naming one configuration file. Config is a
+// FilesFlag rather than a string, so it is set rather than assigned: setting it
+// is also what replaces the default, which is the behaviour under test in
+// TestConfigLocation.
+func hookFlagsFor(t testing.TB, files ...string) *hookFlags {
+	t.Helper()
+	fl := &hookFlags{}
+	if err := fl.Config.SetDefault(defaultConfigFile); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := splitConfigFiles(""); err == nil {
-		t.Error("expected error for empty config list")
+	for _, f := range files {
+		if err := fl.Config.Set(f); err != nil {
+			t.Fatal(err)
+		}
 	}
-	got, err := absConfigList("")
-	if err != nil || got != "" {
-		t.Fatalf("absConfigList(\"\") = (%q, %v), want (\"\", nil)", got, err)
-	}
-	got, err = absConfigList("a.yaml, b.yaml")
+	return fl
+}
+
+// configFlag returns a FilesFlag carrying the default, and set to files if any
+// are given, as the command's own flag parsing would leave it.
+func configFlag(t testing.TB, files ...string) *cmdconfig.FilesFlag {
+	t.Helper()
+	fl := hookFlagsFor(t, files...)
+	return &fl.Config
+}
+
+// TestConfigLocation covers how a configuration file is found: the default is
+// looked for on the search path and is optional, a file named on the command
+// line replaces it and is not, and having neither is an error rather than an
+// empty policy.
+func TestConfigLocation(t *testing.T) {
+	dir := t.TempDir()
+	// The search path includes the current directory, which is what lets a
+	// checkout carry the configuration its own commands run under.
+	t.Chdir(dir)
+
+	spec := []byte("allow:\n  - name: a\n    match: '.'\n    permissions: []\n")
+
+	t.Run("no configuration at all", func(t *testing.T) {
+		_, err := locate(configFlag(t))
+		if err == nil || !strings.Contains(err.Error(), defaultConfigFile) {
+			t.Errorf("got %v, want an error naming %v", err, defaultConfigFile)
+		}
+	})
+
+	t.Run("the default is found on the search path", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(dir, defaultConfigFile), spec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loc, err := locate(configFlag(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loc.YAML) != 1 || filepath.Base(loc.YAML[0]) != defaultConfigFile {
+			t.Errorf("got %v, want just %v", loc.YAML, defaultConfigFile)
+		}
+	})
+
+	t.Run("a named file replaces the default", func(t *testing.T) {
+		other := filepath.Join(dir, "other.yaml")
+		if err := os.WriteFile(other, spec, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loc, err := locate(configFlag(t, other))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(loc.YAML) != 1 || loc.YAML[0] != other {
+			t.Errorf("got %v, want just %v", loc.YAML, other)
+		}
+	})
+
+	t.Run("a named file that does not exist is an error", func(t *testing.T) {
+		if _, err := locate(configFlag(t, filepath.Join(dir, "missing.yaml"))); err == nil {
+			t.Error("a configuration that was asked for and not found was accepted")
+		}
+	})
+
+	t.Run("the files read are named absolutely", func(t *testing.T) {
+		assertAbsolute(t, configFlag(t))
+	})
+}
+
+// assertAbsolute checks that the files located are named absolutely. A
+// relative name is what the search path yields for a file in the current
+// directory, and the hook puts these into a command line that another process
+// runs somewhere else entirely.
+func assertAbsolute(t *testing.T, flag *cmdconfig.FilesFlag) {
+	t.Helper()
+	loc, err := locate(flag)
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := strings.Split(got, ",")
-	if len(parts) != 2 || !filepath.IsAbs(parts[0]) || !filepath.IsAbs(parts[1]) {
-		t.Errorf("absConfigList did not produce absolute paths: %q", got)
+	files, err := configFiles(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if !filepath.IsAbs(f) {
+			t.Errorf("%v is not absolute", f)
+		}
 	}
 }
 
@@ -105,19 +187,18 @@ func TestDecideAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(cfgPath, []byte(`
-actions:
-  allow:
-    - name: only-echo
-      match: '^/bin/sh -c echo\b'
-      permissions:
-        - exec_file('/bin/sh', '/bin/bash')
-        - process('fork', 'stdio')
-        - write_fs('/private/tmp')
+allow:
+  - name: only-echo
+    match: '^/bin/sh -c echo\b'
+    permissions:
+      - exec_glob('/bin/sh', '/bin/bash')
+      - process('fork', 'stdio')
+      - write_glob('/private/tmp/**')
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	fl := &hookFlags{Config: cfgPath}
+	fl := hookFlagsFor(t, cfgPath)
 	payload := func(cmd string) []byte {
 		b, _ := json.Marshal(claudeInput{
 			HookEventName: "PreToolUse",
@@ -138,9 +219,12 @@ actions:
 	if err != nil || !strings.Contains(string(out), `"deny"`) {
 		t.Fatalf("disallowed ls: got (%s, %v)", out, err)
 	}
-	// Missing --config fails rather than allowing.
-	if _, err := decide(context.Background(), &hookFlags{}, "/usr/local/bin/sb", payload("echo ok")); err == nil {
-		t.Error("expected error when --config is empty")
+	// A configuration that cannot be read denies rather than erroring out. The
+	// harness is asking a question, and leaving it unanswered is what lets the
+	// command run unconfined.
+	out, err = decide(context.Background(), &hookFlags{}, "/usr/local/bin/sb", payload("echo ok"))
+	if err != nil || !strings.Contains(string(out), `"deny"`) {
+		t.Errorf("with no configuration: got (%s, %v), want a deny", out, err)
 	}
 	// Relative --self rejected.
 	if _, err := executable("relative/bin"); err == nil {
@@ -161,7 +245,7 @@ func FuzzShellQuoteRoundTrip(f *testing.F) {
 	f.Add(`a'\''b`)
 	f.Add("multi\nline\tcommand\r\n")
 
-	fl := &hookFlags{Config: "/etc/seatbelt/policy.yaml"}
+	const config = "/etc/seatbelt/policy.yaml"
 	const self = "/usr/local/bin/seatbelt"
 
 	f.Fuzz(func(t *testing.T, cmd string) {
@@ -170,31 +254,30 @@ func FuzzShellQuoteRoundTrip(f *testing.F) {
 		if !ok || u != cmd {
 			t.Fatalf("round-trip failed for %q: quoted=%q unquoted=(%q, %v)", cmd, q, u, ok)
 		}
-		wrapped := wrap(self, fl, toolCommand{command: cmd})
-		if !alreadyWrapped(self, fl, wrapped) {
+		wrapped := wrap(self, config, toolCommand{command: cmd})
+		if !alreadyWrapped(self, config, wrapped) {
 			t.Fatalf("alreadyWrapped rejected wrap output for %q: %q", cmd, wrapped)
 		}
-		if alreadyWrapped(self, fl, wrapped+" && id") {
+		if alreadyWrapped(self, config, wrapped+" && id") {
 			t.Fatalf("alreadyWrapped accepted trailing command on %q", wrapped)
 		}
 	})
 }
 
 func FuzzAlreadyWrappedNoBypass(f *testing.F) {
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml --shell -- 'echo hi'")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml --shell -- 'echo hi' && rm -rf /")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "'/usr/local/bin/sb' run --config='/etc/p.yaml' --shell -- 'echo '\\''hi'\\'''")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb-evil run --config=/etc/p.yaml --shell -- 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml -- /bin/sh -c 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml -- /bin/sh -c 'echo hi' && rm -rf /")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "'/usr/local/bin/sb' run --config='/etc/p.yaml' -- /bin/sh -c 'echo '\\''hi'\\'''")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb-evil run --config=/etc/p.yaml -- /bin/sh -c 'echo hi'")
 
 	f.Fuzz(func(t *testing.T, self, cfg, command string) {
-		fl := &hookFlags{Config: cfg}
-		if !alreadyWrapped(self, fl, command) {
+		if !alreadyWrapped(self, cfg, command) {
 			return
 		}
 		// Any accepted command must end with a valid shellUnquote token and
 		// match either the quoted or unquoted prefix for these exact flags.
-		quotedPrefix := wrapPrefix(self, fl, true)
-		unquotedPrefix := wrapPrefix(self, fl, false)
+		quotedPrefix := wrapPrefix(self, cfg, true)
+		unquotedPrefix := wrapPrefix(self, cfg, false)
 		rest, ok := strings.CutPrefix(command, quotedPrefix)
 		if !ok {
 			if !isShellSafeToken(self) || !isShellSafeToken(cfg) {
@@ -221,17 +304,16 @@ func FuzzHookDecidePayload(f *testing.F) {
 	dir := f.TempDir()
 	cfgPath := filepath.Join(dir, "policy.yaml")
 	if err := os.WriteFile(cfgPath, []byte(`
-actions:
-  allow:
-    - name: test
-      match: '^/bin/sh -c :\s*policy-test;'
-      permissions:
-        - exec_file('/bin/sh', '/bin/bash')
-        - process('fork', 'stdio')
+allow:
+  - name: test
+    match: '^/bin/sh -c :\s*policy-test;'
+    permissions:
+      - exec_glob('/bin/sh', '/bin/bash')
+      - process('fork', 'stdio')
 `), 0o600); err != nil {
 		f.Fatal(err)
 	}
-	fl := &hookFlags{Config: cfgPath}
+	fl := hookFlagsFor(f, cfgPath)
 	const self = "/usr/local/bin/seatbelt"
 	ctx := context.Background()
 

@@ -41,15 +41,14 @@ func TestEvalConfines(t *testing.T) {
 	// here does not matter because the rules name resolved paths and sbpl
 	// resolves them, which is the point of resolving at render time.
 	spec := fmt.Sprintf(`
-actions:
-  allow:
-    - name: cat
-      match: '^/bin/cat'
-      permissions:
-        - "exec_file('/bin/cat')"
-        - "read_fs('%v')"
-        - "!read_file('%v')"
-        - "process('runtime', 'stdio')"
+allow:
+  - name: cat
+    match: '^/bin/cat'
+    permissions:
+      - "exec_glob('/bin/cat')"
+      - "read_glob('%v/**')"
+      - "!read_glob('%v')"
+      - "process('runtime', 'stdio')"
 `, dir, secret)
 
 	m := compileMatcher(t, spec)

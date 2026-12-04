@@ -14,13 +14,12 @@ import (
 )
 
 // Compile compiles cfg against the registries a seatbelt policy needs:
-// [permissions.DefaultRegistry] for the action and environment functions and
-// [Registry] for the rest, plus any extra a caller has of its own. Those two
-// satisfy [permissions.VerifyEssentialFuncs], which Config.Compile requires
-// before it compiles anything.
+// [Registry] first (so seatbelt handles read_regex and write_regex, and via
+// them read_glob and write_glob), followed by [permissions.DefaultRegistry] for
+// the action and environment functions, plus any extra a caller has of its own.
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error) {
 	regs := append([]*permissions.Registry{
-		permissions.DefaultRegistry(), Registry(),
+		Registry(), permissions.DefaultRegistry(),
 	}, extra...)
 	return cfg.Compile(ctx, regs...)
 }
@@ -39,22 +38,22 @@ func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions
 // [permissions.Decision.Env], which is what those filters made of it: using
 // anything else discards half of what the configuration said, since one file
 // governs both the kernel policy and the environment.
-func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, permissions.Decision, error) {
+func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, *permissions.Decision, error) {
 	action, ok := req.(permissions.ActionRequest)
 	if !ok {
-		return "", permissions.Decision{}, fmt.Errorf("%w: %T: want %T",
+		return "", nil, fmt.Errorf("%w: %T: want %T",
 			ErrUnsupportedRequest, req, permissions.ActionRequest{})
 	}
 	if len(action.Argv) == 0 {
-		return "", permissions.Decision{}, ErrNoCommand
+		return "", nil, ErrNoCommand
 	}
 	dec, err := pol.CheckAction(ctx, action.Argv, environ)
 	if err != nil {
-		return "", permissions.Decision{}, err
+		return "", nil, err
 	}
-	if !dec.Allowed {
+	if !dec.Allowed() {
 		return "", dec, fmt.Errorf("%w: %v: %v",
-			ErrNotAllowed, strings.Join(action.Argv, " "), dec.Reason)
+			ErrNotAllowed, strings.Join(action.Argv, " "), dec.Reason())
 	}
 	profile, err := SBPL(dec)
 	if err != nil {
@@ -63,7 +62,7 @@ func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request,
 	return profile, dec, nil
 }
 
-// SBPL renders dec as a complete profile: the loader fragment for Argv[0]
+// SBPL renders dec as a complete profile: the loader fragment for Argv()[0]
 // first, then what each granted permission renders, then what each withheld
 // one does.
 //
@@ -72,23 +71,30 @@ func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request,
 // says otherwise, and every grant has to precede every withholding. The
 // loader comes first because it grants the least and anything after it may
 // narrow what it allowed.
-func SBPL(dec permissions.Decision) (string, error) {
-	if len(dec.Argv) == 0 {
+func SBPL(dec *permissions.Decision) (string, error) {
+	if dec == nil || len(dec.Argv()) == 0 {
 		return "", ErrNoCommand
 	}
-	loader, err := sbpl.Loader(dec.Argv[0])
+	allowPerms := dec.Allow()
+	denyPerms := dec.Deny()
+	if len(permissions.Of[*permissions.FileRegexPermission](allowPerms)) > 0 ||
+		len(permissions.Of[*permissions.FileRegexPermission](denyPerms)) > 0 {
+		return "", fmt.Errorf("%w: %T requires cmdperms.Registry before permissions.DefaultRegistry",
+			ErrCannotEnforce, (*permissions.FileRegexPermission)(nil))
+	}
+	loader, err := sbpl.Loader(dec.Argv()[0])
 	if err != nil {
 		return "", err
 	}
 	var fragments []string
-	for _, p := range permissions.AllowOf[Fragment](dec) {
+	for _, p := range permissions.Of[Fragment](allowPerms) {
 		rules, err := p.Allow()
 		if err != nil {
 			return "", err
 		}
 		fragments = append(fragments, rules)
 	}
-	for _, p := range permissions.DenyOf[Fragment](dec) {
+	for _, p := range permissions.Of[Fragment](denyPerms) {
 		rules, err := p.Deny()
 		if err != nil {
 			return "", err

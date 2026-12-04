@@ -19,6 +19,11 @@ var (
 	// with no paths.
 	ErrNoPaths = errors.New("at least one path is required")
 
+	// ErrInvalidRegex is returned when a regex filesystem fragment function
+	// receives no patterns, an empty or invalid pattern, or control characters
+	// that cannot be represented in an SBPL rule.
+	ErrInvalidRegex = errors.New("invalid regular expression")
+
 	// ErrInvalidMachName is returned when a Mach global service name is empty
 	// or contains characters not valid in an SBPL quoted string.
 	ErrInvalidMachName = errors.New("invalid mach service name")

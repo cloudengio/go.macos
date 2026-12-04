@@ -9,10 +9,12 @@
 // It provides two things:
 //
 //   - every function in [permissions.EssentialFuncs] that is not built in to
-//     the permissions package itself: the six filesystem functions, net_connect
-//     and signal. A program compiling a configuration must provide all of them
-//     or refuse them by group, so that a configuration is never accepted and
-//     its rules then ignored.
+//     the permissions package itself: net_connect and signal, plus seatbelt
+//     implementations of read_regex, write_regex and exec_regex (and via them
+//     read_glob, write_glob and exec_glob) ahead of [permissions.DefaultRegistry]
+//     so they render as SBPL regex rules. A program compiling a configuration
+//     must provide all of them or refuse them by group, so that a configuration
+//     is never accepted and its rules then ignored.
 //   - the functions implied by what [cloudeng.io/macos/machutils/seatbelt/sbpl]
 //     can express but the essential vocabulary does not name: mach_lookup and
 //     process. Mach is a macOS mechanism with no counterpart elsewhere, and
@@ -39,8 +41,6 @@
 // rule quietly narrowed confines less than it says; one quietly widened grants
 // what was never written. Neither is worth the convenience, because the whole
 // value of a configuration is that reading it tells you what a command can do.
-//
-// The one function refused on every input is exec_fs: see [ErrCannotEnforce].
 //
 // # Usage
 //

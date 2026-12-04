@@ -4,11 +4,10 @@
 
 //go:build darwin && cgo
 
-package main
+package main_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,28 +16,7 @@ import (
 	"testing"
 
 	"cloudeng.io/macos/machutils/seatbelt/sbpl"
-	"cloudeng.io/os/executil"
 )
-
-var testBinary string
-
-func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "seatbelt-helper-test")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
-	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "cloudeng-seatbelt-helper"), ".")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to build the helper: %v\n", err)
-		os.RemoveAll(tmpDir)
-		os.Exit(1)
-	}
-	testBinary = bin
-	code := m.Run()
-	os.RemoveAll(tmpDir)
-	os.Exit(code)
-}
 
 // runHelper runs the helper with the profile on the descriptor it expects to
 // find one on, and the rest as the command to run.
@@ -54,7 +32,8 @@ func runHelper(t *testing.T, policy string, args ...string) (string, string, err
 	}
 	defer profile.Close()
 
-	cmd := exec.Command(testBinary, args...)
+	// The binary and the arguments are this test's own.
+	cmd := exec.Command(binary, append([]string{"helper"}, args...)...) //nolint:gosec // see above
 	cmd.ExtraFiles = []*os.File{profile}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -135,11 +114,11 @@ func TestHelperRefusals(t *testing.T) {
 	}{
 		{"an empty profile", "", []string{"/bin/sh", "-c", "echo ran"}, "is empty"},
 		{"an unparseable profile", "(this is not a profile", []string{"/bin/sh", "-c", "echo ran"}, "failed to apply"},
-		{"no command", valid, nil, "usage:"},
+		{"no command", valid, nil, "accepts at least 1 argument"},
 		{"a command that is not an absolute path", valid, []string{"sh", "-c", "echo ran"}, "must be an absolute path"},
-		{"a -path that is not absolute", valid, []string{"-path=sh", "sh", "-c", "echo ran"}, "must be an absolute path"},
-		{"a negative profile descriptor", valid, []string{"-profile-fd=-1", "/bin/sh", "-c", "echo ran"}, "invalid profile descriptor"},
-		{"an unopened profile descriptor", valid, []string{"-profile-fd=999999", "/bin/sh", "-c", "echo ran"}, "reading the profile"},
+		{"a -path that is not absolute", valid, []string{"--path=sh", "sh", "-c", "echo ran"}, "must be an absolute path"},
+		{"a negative profile descriptor", valid, []string{"--profile-fd=-1", "/bin/sh", "-c", "echo ran"}, "invalid profile descriptor"},
+		{"an unopened profile descriptor", valid, []string{"--profile-fd=999999", "/bin/sh", "-c", "echo ran"}, "descriptor 999999 is not open"},
 	} {
 		stdout, stderr, err := runHelper(t, tc.sbpl, tc.args...)
 		if err == nil {
@@ -179,7 +158,7 @@ func TestHelperProfileFD(t *testing.T) {
 	}
 	defer theirs.Close()
 
-	cmd := exec.Command(testBinary, "-profile-fd=4", "/bin/echo", "ran-on-fd-4")
+	cmd := exec.Command(binary, "helper", "--profile-fd=4", "/bin/echo", "ran-on-fd-4")
 	cmd.ExtraFiles = []*os.File{theirs, profile}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -203,7 +182,7 @@ func TestHelperPreservesArgv0(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile := compose(t, "/bin/sh", invocations)
-	stdout, stderr, runErr := runHelper(t, profile, "-path=/bin/sh", "--", "my-chosen-name", "-c", "echo $0")
+	stdout, stderr, runErr := runHelper(t, profile, "--path=/bin/sh", "--", "my-chosen-name", "-c", "echo $0")
 	if runErr != nil {
 		t.Fatalf("%v (stderr: %s)", runErr, stderr)
 	}
@@ -216,7 +195,7 @@ func TestHelperPreservesArgv0(t *testing.T) {
 // when nothing was passed on the descriptor at all, rather than treating the
 // absence of a policy as permission to proceed.
 func TestHelperWithoutAProfile(t *testing.T) {
-	cmd := exec.Command(testBinary, "/bin/sh", "-c", "echo ran")
+	cmd := exec.Command(binary, "helper", "/bin/sh", "-c", "echo ran")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -226,7 +205,10 @@ func TestHelperWithoutAProfile(t *testing.T) {
 	if got := stdout.String(); strings.Contains(got, "ran") {
 		t.Errorf("the command ran: %q", got)
 	}
-	if got, want := stderr.String(), "fd 3"; !strings.Contains(got, want) {
+	// The descriptor number is named, and the failure is prompt. Before
+	// helper.Capture this read the Go runtime's own internal pipe, which had
+	// taken the free descriptor, and blocked on it forever.
+	if got, want := stderr.String(), "descriptor 3"; !strings.Contains(got, want) {
 		t.Errorf("got stderr %q, want it to name the descriptor it expected", got)
 	}
 }

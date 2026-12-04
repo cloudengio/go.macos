@@ -9,20 +9,14 @@ import "errors"
 var (
 	// ErrCannotEnforce is returned for a permission whose argument says more
 	// than SBPL can express: outbound access to a host that is not the
-	// loopback interface, for instance, or a subtree of executables.
+	// loopback interface, for instance.
 	//
 	// It is an error rather than a narrowing because a configuration is only
 	// portable if what it names is either enforced as written or refused.
 	//
-	// Two functions carry it today. net_connect refuses any target that is not
-	// a named TCP port on the loopback interface, because the host part of an
-	// SBPL network address can only be written as * or localhost and there are
-	// no port ranges. exec_fs is refused on every input: the operation needed
-	// is process-exec over a subpath filter, which SBPL supports and the sbpl
-	// package does not yet emit, so an exec_fs grant has nothing to render. It
-	// still compiles, because the ! form renders through DenyExec, which does
-	// accept subtrees - so exec_fs can be withheld but not granted, and the
-	// error arrives when a decision tries to grant it.
+	// net_connect refuses any target that is not a named TCP port on the
+	// loopback interface, because the host part of an SBPL network address can
+	// only be written as * or localhost and there are no port ranges.
 	ErrCannotEnforce = errors.New("permission cannot be enforced by an SBPL profile")
 
 	// ErrCannotWithhold is returned for a permission written with the ! form
@@ -47,7 +41,7 @@ var (
 
 	// ErrNoArguments is returned by a permission function called with no
 	// arguments, which never means what it would have to mean to be useful:
-	// read_fs() names no tree, process() names no capability.
+	// read_regex() names no pattern, process() names no capability.
 	ErrNoArguments = errors.New("at least one argument is required")
 
 	// ErrNotAllowed is returned by [Eval] for a request the configuration
@@ -59,7 +53,7 @@ var (
 	// ErrUnsupportedRequest is returned by [Eval] for a request that names no
 	// command line, and so nothing a profile can be rendered for. The other
 	// request kinds are questions about a decision already taken; ask them
-	// with [permissions.Decision.Check].
+	// with [permissions.Decision.Permits].
 	ErrUnsupportedRequest = errors.New("no SBPL can be rendered for this request kind")
 
 	// ErrNoCommand is returned by [Eval] and [SBPL] when the request or

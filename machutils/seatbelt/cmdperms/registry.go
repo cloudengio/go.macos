@@ -13,17 +13,17 @@ import (
 // gets.
 var funcs = &permissions.Registry{}
 
-// init registers the seatbelt permission functions: every essential function a
-// platform implementation is required to provide - the six filesystem ones,
-// net_connect and signal - plus mach_lookup and process, which are specific to
-// seatbelt.
+// init registers the seatbelt permission functions: every essential filesystem
+// function (read_regex, write_regex and exec_regex, which also back the
+// _glob forms), net_connect and signal, plus mach_lookup and process, which are
+// specific to seatbelt.
 //
 // The filesystem functions are registered from [permissions.FileFuncs] rather
 // than from a list of literals, so that a function added to the essential
 // vocabulary is either provided here or fails this package's own tests.
 func init() {
 	for _, f := range permissions.FileFuncs() {
-		permissions.Register(funcs, f.Name, fileFactory(f))
+		permissions.Register(funcs, f.Name, fileRegexFactory(f))
 	}
 	permissions.Register(funcs, permissions.FuncNetConnect, newNetConnect)
 	permissions.Register(funcs, permissions.FuncSignal, newSignal)

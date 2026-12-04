@@ -41,7 +41,7 @@ func (ProcessRequest) Kind() string { return KindProcess }
 // CapFork is the one that decides whether a command can run another program at
 // all, so a configuration naming it is granting more than it may look like.
 // Note that fork alone starts nothing: a profile also has to name the
-// executable, through exec_file.
+// executable, through exec_glob or exec_regex.
 //
 // The set is coarser than the SBPL operations behind it, because the fragments
 // are what this package can emit and they are bundles. CapRuntime covers

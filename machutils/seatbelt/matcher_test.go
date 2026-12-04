@@ -16,19 +16,18 @@ import (
 )
 
 const matcherSpec = `
-actions:
-  deny:
-    - name: no-shell
-      match: '^/bin/sh'
-  allow:
-    - name: read-notes
-      match: '^/bin/cat'
-      permissions:
-        - "exec_file('/bin/cat')"
-        - "read_fs('/private/tmp/notes')"
-        - "!read_file('/private/tmp/notes/.secret')"
-        - "process('runtime', 'stdio')"
-        - "env_allow('^PATH$')"
+deny:
+  - name: no-shell
+    match: '^/bin/sh'
+allow:
+  - name: read-notes
+    match: '^/bin/cat'
+    permissions:
+      - "exec_glob('/bin/cat')"
+      - "read_glob('/private/tmp/notes/**')"
+      - "!read_glob('/private/tmp/notes/.secret')"
+      - "process('runtime', 'stdio')"
+      - "env_allow('^PATH$')"
 `
 
 func compileMatcher(t *testing.T, spec string) *seatbelt.Matcher {
@@ -60,8 +59,8 @@ func TestEval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
-	if !dec.Allowed || dec.Action != "read-notes" {
-		t.Errorf("decision: allowed=%v action=%q", dec.Allowed, dec.Action)
+	if dec.Action() != "read-notes" {
+		t.Errorf("decision: action=%q, want read-notes", dec.Action())
 	}
 	// The preamble is the composer's, emitted once and first.
 	if !strings.HasPrefix(profile, "(version 1)\n(deny default)\n") {
@@ -71,8 +70,8 @@ func TestEval(t *testing.T) {
 		t.Errorf("got %v (deny default) lines, want 1", n)
 	}
 	for _, want := range []string{
-		`(allow process-exec (literal "/bin/cat"))`,
-		`(allow file-read* file-map-executable (subpath "/private/tmp/notes"))`,
+		`(allow process-exec (regex #"^/bin/cat$"))`,
+		`(allow file-read* file-map-executable (regex #"^/private/tmp/notes(/.*)?$"))`,
 		`(allow sysctl-read)`,
 	} {
 		if !strings.Contains(profile, want) {
@@ -80,8 +79,8 @@ func TestEval(t *testing.T) {
 		}
 	}
 	// The exclusion has to follow the grant it subtracts from.
-	allow := strings.Index(profile, `(subpath "/private/tmp/notes")`)
-	deny := strings.Index(profile, `(deny file-read* file-map-executable (literal "/private/tmp/notes/.secret")`)
+	allow := strings.Index(profile, `(regex #"^/private/tmp/notes(/.*)?$")`)
+	deny := strings.Index(profile, `(deny file-read* file-map-executable (regex #"^/private/tmp/notes/\.secret$"))`)
 	if deny < 0 || deny < allow {
 		t.Errorf("the exclusion is missing or precedes its grant:\n%v", profile)
 	}
@@ -89,8 +88,8 @@ func TestEval(t *testing.T) {
 	// process's, not this process's. Note that env_allow takes a regular
 	// expression rather than a name, and an unanchored one matches GOPATH and
 	// FPATH as readily as PATH.
-	if len(dec.Env) != 1 || !strings.HasPrefix(dec.Env[0], "PATH=") {
-		t.Errorf("env is %q, want only PATH", dec.Env)
+	if env := dec.Env(); len(env) != 1 || !strings.HasPrefix(env[0], "PATH=") {
+		t.Errorf("env is %q, want only PATH", env)
 	}
 }
 

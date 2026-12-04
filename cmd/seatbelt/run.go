@@ -15,46 +15,33 @@ import (
 	"path/filepath"
 	"strings"
 
-	"cloudeng.io/cmdutil/cmdjson"
-	"cloudeng.io/cmdutil/cmdyaml"
+	"cloudeng.io/cmdutil/cmdconfig"
+	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/macos/machutils/seatbelt/sbexec"
 )
 
 type runFlags struct {
-	Config string `subcmd:"config,,configuration files as a comma separated list parsed in order; a .json extension selects JSON"`
-	Shell  bool   `subcmd:"shell,false,treat the arguments as a single shell command line and run it with sh -c; this is the form an agent harness supplies. A configuration pattern is matched against the whole argv - the leading /bin/sh -c included - because what is matched and what is run are the same thing"`
-	Print  bool   `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
+	Config cmdconfig.FilesFlag `subcmd:"config,config.yaml,configuration files as a comma separated list; a name without a directory is looked for on the configuration search path and a .json or .env suffix says what a file is. Naming any file replaces the default rather than adding to it"`
+	Print  bool                `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
+	Read   flags.Repeating     `subcmd:"read,,additional read_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	Write  flags.Repeating     `subcmd:"write,,additional write_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
 }
 
-// shellPath is the shell --shell runs a command line with. It is a constant
-// rather than a flag because it has to be a path the configuration's profile
-// was written about, and a shell chosen at run time could not be.
-const shellPath = "/bin/sh"
-
-// resolve turns the arguments into the argv to be matched and run. With shell
-// set they are one command line for sh, which is the form a harness hands
-// over; otherwise they are an argv whose first element is looked up on the
-// path, since a profile names the binary it permits and a relative name cannot
-// be matched against one.
+// resolve turns the arguments into the argv to be matched and run. Its first
+// element is looked up on the path, since a profile names the binary it
+// permits and a relative name cannot be matched against one.
 //
 // What is returned is both what the configuration is matched against and what
-// is run, so that the two cannot disagree. Under --shell that means a pattern
-// is matched against the whole of "/bin/sh -c <line>" rather than against the
-// line alone.
-//
-// The lookup is here rather than in the seatbelt package because which PATH to
-// resolve a name against is a property of how this command was invoked.
-func resolve(args []string, shell bool) ([]string, error) {
+// is run, so that the two cannot disagree. A shell command line is therefore
+// passed as what it is - "/bin/sh -c <line>" - and the pattern that selects
+// its policy sees the shell as well as the line. This command has no mode in
+// which a shell is implied: see wrapPrefix, where the one caller that needs to
+// name a shell names it.
+func resolve(args []string) ([]string, error) {
 	if len(args) == 0 {
 		return nil, errors.New("no command")
-	}
-	if shell {
-		// Which shell is named here rather than by the configuration: the
-		// shell changes what a line does and so what access it needs, and it
-		// has to be a path the profile can be written about.
-		return []string{shellPath, "-c", strings.Join(args, " ")}, nil
 	}
 	path, err := exec.LookPath(args[0])
 	if err != nil {
@@ -66,82 +53,90 @@ func resolve(args []string, shell bool) ([]string, error) {
 	return append([]string{path}, args[1:]...), nil
 }
 
-// splitConfigFiles splits a comma-separated configuration file list and
-// validates that no entry is empty.
-func splitConfigFiles(list string) ([]string, error) {
-	names := strings.Split(list, ",")
-	for i, name := range names {
-		if names[i] = strings.TrimSpace(name); names[i] == "" {
-			return nil, errors.New("empty configuration file name")
+// compile builds the matcher the files describe, and returns the absolute
+// paths of the files it was built from so that a caller rewriting a command
+// line can name them.
+func compile(ctx context.Context, files *cmdconfig.FilesFlag, extraPerms ...string) (*seatbelt.Matcher, []string, error) {
+	loc, err := locate(files)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := parse(ctx, loc)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(extraPerms) > 0 {
+		cfg.AddAllowPermission(extraPerms...)
+	}
+	m, err := seatbelt.Compile(ctx, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	paths, err := configFiles(loc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, paths, nil
+}
+
+var globArgEscaper = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func globPermissions(fn string, globs []string, cwd string) ([]string, error) {
+	if len(globs) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(globs))
+	for _, g := range globs {
+		if g == "" {
+			return nil, fmt.Errorf("--%s: empty glob pattern", strings.TrimSuffix(fn, "_glob"))
 		}
-	}
-	return names, nil
-}
-
-// absConfigList resolves each path in a comma-separated configuration file list
-// to an absolute path.
-func absConfigList(list string) (string, error) {
-	if list == "" {
-		return "", nil
-	}
-	names, err := splitConfigFiles(list)
-	if err != nil {
-		return "", err
-	}
-	for i, name := range names {
-		abs, err := filepath.Abs(name)
-		if err != nil {
-			return "", err
+		if !filepath.IsAbs(g) {
+			g = filepath.Join(cwd, g)
 		}
-		names[i] = abs
+		if _, err := permissions.ParseFileGlob(g); err != nil {
+			return nil, err
+		}
+		out = append(out, fmt.Sprintf("%s('%s')", fn, globArgEscaper.Replace(g)))
 	}
-	return strings.Join(names, ","), nil
+	return out, nil
 }
 
-// parse reads one or more configuration files, in order so that a later file
-// can add to an earlier one. A .json extension on the first selects JSON;
-// otherwise they are YAML.
-//
-// Values of the form ${NAME} are expanded from the environment as they are
-// read, which is how a policy names something known only at launch time: the
-// port a proxy was given, or the directory a task was told to work in.
-func parse(ctx context.Context, list string) (*permissions.Config, error) {
-	names, err := splitConfigFiles(list)
+// evaluate returns the profile the arguments should run under, together with
+// the decision that produced it. The matcher is a parameter rather than
+// compiled here because the hook subcommand needs the files it was compiled
+// from as well, and compiling twice could read two different configurations.
+func evaluate(ctx context.Context, m *seatbelt.Matcher, args []string) (string, *permissions.Decision, error) {
+	argv, err := resolve(args)
 	if err != nil {
-		return nil, err
-	}
-	if filepath.Ext(names[0]) == ".json" {
-		return permissions.ParseJSONFiles(ctx, names,
-			cmdjson.WithExpandMapping(os.Getenv))
-	}
-	return permissions.ParseYAMLFiles(ctx, names,
-		cmdyaml.WithExpandMapping(os.Getenv))
-}
-
-// compile builds the matcher the flags describe.
-func compile(ctx context.Context, fl *runFlags) (*seatbelt.Matcher, error) {
-	if fl.Config == "" {
-		return nil, errors.New("--config is required")
-	}
-	cfg, err := parse(ctx, fl.Config)
-	if err != nil {
-		return nil, err
-	}
-	return seatbelt.Compile(ctx, cfg)
-}
-
-// evaluate compiles the configuration and returns the profile the arguments
-// should run under, together with the decision that produced it.
-func evaluate(ctx context.Context, fl *runFlags, args []string) (string, permissions.Decision, error) {
-	argv, err := resolve(args, fl.Shell)
-	if err != nil {
-		return "", permissions.Decision{}, err
-	}
-	m, err := compile(ctx, fl)
-	if err != nil {
-		return "", permissions.Decision{}, err
+		return "", nil, err
 	}
 	return m.Eval(ctx, permissions.ActionRequest{Argv: argv})
+}
+
+// evaluateFlags is evaluate for a caller that has flags rather than a matcher.
+func evaluateFlags(ctx context.Context, fl *runFlags, args []string) (string, *permissions.Decision, error) {
+	var extra []string
+	if len(fl.Read.Values) > 0 || len(fl.Write.Values) > 0 {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", nil, err
+		}
+		reads, err := globPermissions(permissions.FuncReadGlob, fl.Read.Values, cwd)
+		if err != nil {
+			return "", nil, err
+		}
+		writes, err := globPermissions(permissions.FuncWriteGlob, fl.Write.Values, cwd)
+		if err != nil {
+			return "", nil, err
+		}
+		extra = append(extra, reads...)
+		extra = append(extra, writes...)
+	}
+	m, _, err := compile(ctx, &fl.Config, extra...)
+	if err != nil {
+		return "", nil, err
+	}
+	return evaluate(ctx, m, args)
 }
 
 // runCmd applies the policy for a command line and becomes the command.
@@ -150,7 +145,7 @@ func runCmd(ctx context.Context, values any, args []string) error {
 	if !ok {
 		return fmt.Errorf("unexpected flag type %T", values)
 	}
-	profile, dec, err := evaluate(ctx, fl, args)
+	profile, dec, err := evaluateFlags(ctx, fl, args)
 	if err != nil {
 		return err
 	}
@@ -160,7 +155,7 @@ func runCmd(ctx context.Context, values any, args []string) error {
 	// The environment is the one the configuration allowed rather than this
 	// process's, so a credential the policy excluded does not reach the
 	// command even though it reached this process.
-	return sbexec.Exec(profile, dec.Argv, dec.Env)
+	return sbexec.Exec(profile, dec.Argv(), dec.Env())
 }
 
 // profileCmd prints what a command line would run under without running it.
@@ -169,7 +164,7 @@ func profileCmd(ctx context.Context, values any, args []string) error {
 	if !ok {
 		return fmt.Errorf("unexpected flag type %T", values)
 	}
-	profile, dec, err := evaluate(ctx, fl, args)
+	profile, dec, err := evaluateFlags(ctx, fl, args)
 	if err != nil {
 		return err
 	}
@@ -180,21 +175,16 @@ func profileCmd(ctx context.Context, values any, args []string) error {
 // produced it, which is the record of what a command was allowed to do: the
 // profile says what the kernel was told and the comments say which lines of
 // configuration said so.
-func writeProfile(out *os.File, dec permissions.Decision, profile string) error {
-	if _, err := fmt.Fprintf(out, "; action: %v\n", dec.Action); err != nil {
+func writeProfile(out *os.File, dec *permissions.Decision, profile string) error {
+	if _, err := fmt.Fprintf(out, "; action: %v\n", dec.Action()); err != nil {
 		return err
 	}
-	for _, p := range dec.Allow {
-		if _, err := fmt.Fprintf(out, "; allowed: %v\n", p); err != nil {
-			return err
-		}
-	}
-	for _, p := range dec.Deny {
+	for _, p := range dec.Deny() {
 		if _, err := fmt.Fprintf(out, "; denied: %v\n", p); err != nil {
 			return err
 		}
 	}
-	for _, e := range dec.Env {
+	for _, e := range dec.Env() {
 		name, _, _ := strings.Cut(e, "=")
 		if _, err := fmt.Fprintf(out, "; env: %v\n", name); err != nil {
 			return err

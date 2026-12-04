@@ -23,7 +23,7 @@ import (
 // upstream fails here rather than when a configuration happens to use it.
 func TestEssentialFuncs(t *testing.T) {
 	if err := permissions.VerifyEssentialFuncs(
-		permissions.DefaultRegistry(), cmdperms.Registry()); err != nil {
+		cmdperms.Registry(), permissions.DefaultRegistry()); err != nil {
 		t.Fatalf("the registry does not provide the essential vocabulary: %v", err)
 	}
 }
@@ -35,9 +35,9 @@ func TestEssentialFuncs(t *testing.T) {
 func TestRegistryCoversSBPL(t *testing.T) {
 	reg := cmdperms.Registry()
 	for _, fn := range []string{
-		permissions.FuncReadFS, permissions.FuncReadFile,
-		permissions.FuncWriteFS, permissions.FuncWriteFile,
-		permissions.FuncExecFS, permissions.FuncExecFile,
+		permissions.FuncReadRegex,
+		permissions.FuncWriteRegex,
+		permissions.FuncExecRegex,
 		permissions.FuncNetConnect, permissions.FuncSignal,
 		cmdperms.FuncMachLookup, cmdperms.FuncProcess,
 	} {
@@ -48,21 +48,20 @@ func TestRegistryCoversSBPL(t *testing.T) {
 }
 
 // compile compiles one action's permissions and returns the decision for it.
-func compile(t *testing.T, perms ...string) permissions.Decision {
+func compile(t *testing.T, perms ...string) *permissions.Decision {
 	t.Helper()
 	var spec strings.Builder
-	spec.WriteString("actions:\n  allow:\n    - name: test\n      match: '^cmd'\n      permissions:\n")
+	spec.WriteString("allow:\n  - name: test\n    match: '^cmd'\n    permissions:\n")
 	for _, p := range perms {
 		// Quoted because a permission written with the ! form would otherwise
 		// be read as a YAML tag.
-		fmt.Fprintf(&spec, "        - %q\n", p)
+		fmt.Fprintf(&spec, "      - %q\n", p)
 	}
 	cfg, err := permissions.ParseYAML([]byte(spec.String()))
 	if err != nil {
 		t.Fatalf("parsing %v: %v", spec.String(), err)
 	}
-	pol, err := cfg.Compile(context.Background(),
-		permissions.DefaultRegistry(), cmdperms.Registry())
+	pol, err := cmdperms.Compile(context.Background(), cfg)
 	if err != nil {
 		t.Fatalf("compiling %v: %v", spec.String(), err)
 	}
@@ -70,8 +69,8 @@ func compile(t *testing.T, perms ...string) permissions.Decision {
 	if err != nil {
 		t.Fatalf("deciding: %v", err)
 	}
-	if !dec.Allowed {
-		t.Fatalf("the action was not allowed: %v", dec.Reason)
+	if !dec.Allowed() {
+		t.Fatalf("the action was not allowed: %v", dec.Reason())
 	}
 	return dec
 }
@@ -81,13 +80,12 @@ func compile(t *testing.T, perms ...string) permissions.Decision {
 func compileErr(t *testing.T, perm string) error {
 	t.Helper()
 	spec := fmt.Sprintf(
-		"actions:\n  allow:\n    - name: test\n      match: '^cmd'\n      permissions:\n        - %q\n", perm)
+		"allow:\n  - name: test\n    match: '^cmd'\n    permissions:\n      - %q\n", perm)
 	cfg, err := permissions.ParseYAML([]byte(spec))
 	if err != nil {
 		return err
 	}
-	_, err = cfg.Compile(context.Background(),
-		permissions.DefaultRegistry(), cmdperms.Registry())
+	_, err = cmdperms.Compile(context.Background(), cfg)
 	if err == nil {
 		t.Fatalf("%v: compiled, but it names something SBPL cannot carry", perm)
 	}
@@ -96,7 +94,7 @@ func compileErr(t *testing.T, perm string) error {
 
 // grants renders every allow permission of dec, in order, and returns the
 // composed policy.
-func grants(t *testing.T, dec permissions.Decision) string {
+func grants(t *testing.T, dec *permissions.Decision) string {
 	t.Helper()
 	var fragments []string
 	for _, p := range permissions.AllowOf[cmdperms.Fragment](dec) {
@@ -131,10 +129,12 @@ func TestGrants(t *testing.T) {
 		perm string
 		want []string
 	}{
-		{"read_fs('/private/tmp')", []string{`(allow file-read* file-map-executable (subpath "/private/tmp"))`}},
-		{"read_file('/private/etc/hosts')", []string{`(literal "/private/etc/hosts")`}},
-		{"write_fs('/private/tmp')", []string{`(allow file-write* (subpath "/private/tmp"))`}},
-		{"exec_file('/bin/echo')", []string{`(allow process-exec (literal "/bin/echo"))`}},
+		{`read_regex('^/private/etc/app/.*\.conf$')`, []string{`(allow file-read* file-map-executable (regex #"^/private/etc/app/.*\.conf$"))`}},
+		{"read_glob('/private/var/log/*.log')", []string{`(allow file-read* file-map-executable (regex #"^/private/var/log/[^/]*\.log$"))`}},
+		{`write_regex('^/private/tmp/work/.*$')`, []string{`(allow file-write* (regex #"^/private/tmp/work/.*$"))`}},
+		{"write_glob('/tmp/**')", []string{`(allow file-write* (regex #"^/private/tmp(/.*)?$") (regex #"^/tmp(/.*)?$"))`}},
+		{`exec_regex('^/bin/echo$')`, []string{`(allow process-exec (regex #"^/bin/echo$"))`}},
+		{"exec_glob('/usr/bin/*')", []string{`(allow process-exec (regex #"^/usr/bin/[^/]*$"))`}},
 		{"net_connect('127.0.0.1:8080')", []string{`(allow network-outbound (remote tcp "localhost:8080"))`}},
 		{"signal('process-group')", []string{`(allow signal (target pgrp))`}},
 		{"signal('any')", []string{`(allow signal)`}},
@@ -174,15 +174,15 @@ func TestSignalNoneGrantsNothing(t *testing.T) {
 // grants to be exclusions at all: SBPL is last-match-wins.
 func TestWithholding(t *testing.T) {
 	policy := grants(t, compile(t,
-		"read_fs('/private/tmp')",
-		"!read_fs('/private/tmp/secret')",
-		"!read_file('/private/tmp/token')",
-		"!write_fs('/private/tmp/ro')",
-		"!write_file('/private/tmp/lock')",
-		"!exec_file('/bin/rm')",
+		"read_glob('/private/tmp/**')",
+		"!read_glob('/private/tmp/secret/**')",
+		"!read_glob('/private/var/log/secret*.log')",
+		"!write_glob('/private/tmp/ro/**')",
+		`!write_regex('^/private/tmp/locked/.*$')`,
+		"!exec_glob('/bin/rm')",
 	))
-	allow := strings.Index(policy, `(allow file-read* file-map-executable (subpath "/private/tmp"))`)
-	deny := strings.Index(policy, `(deny file-read* file-map-executable (subpath "/private/tmp/secret"))`)
+	allow := strings.Index(policy, `(allow file-read* file-map-executable (regex #"^/private/tmp(/.*)?$"))`)
+	deny := strings.Index(policy, `(deny file-read* file-map-executable (regex #"^/private/tmp/secret(/.*)?$"))`)
 	switch {
 	case allow < 0:
 		t.Fatalf("the grant is missing:\n%v", policy)
@@ -192,10 +192,10 @@ func TestWithholding(t *testing.T) {
 		t.Errorf("the exclusion precedes the grant, so the grant overrides it:\n%v", policy)
 	}
 	for _, want := range []string{
-		`(deny file-read* file-map-executable (literal "/private/tmp/token"))`,
-		`(deny file-write* (subpath "/private/tmp/ro"))`,
-		`(deny file-write* (literal "/private/tmp/lock"))`,
-		`(deny process-exec (literal "/bin/rm"))`,
+		`(deny file-read* file-map-executable (regex #"^/private/var/log/secret[^/]*\.log$"))`,
+		`(deny file-write* (regex #"^/private/tmp/ro(/.*)?$"))`,
+		`(deny file-write* (regex #"^/private/tmp/locked/.*$"))`,
+		`(deny process-exec (regex #"^/bin/rm$"))`,
 	} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("missing %q in:\n%s", want, policy)
@@ -242,27 +242,6 @@ func TestCannotEnforce(t *testing.T) {
 	}
 }
 
-// TestExecSubtree records the one function that compiles and then cannot be
-// granted. exec_fs is accepted so that the ! form, which renders through
-// DenyExec and does accept a subtree, keeps working; granting it reports
-// ErrCannotEnforce rather than rendering a narrower rule.
-//
-// Delete this test when sbpl can emit process-exec over a subpath filter, and
-// make exec_fs grant like every other _fs form.
-func TestExecSubtree(t *testing.T) {
-	dec := compile(t, "exec_fs('/usr/bin')")
-	for _, p := range permissions.AllowOf[cmdperms.Fragment](dec) {
-		if _, err := p.Allow(); !errors.Is(err, cmdperms.ErrCannotEnforce) {
-			t.Errorf("exec_fs granted with %v, want ErrCannotEnforce", err)
-		}
-	}
-	// Withholding a subtree of executables does work, and is the useful half.
-	policy := grants(t, compile(t, "!exec_fs('/usr/bin')"))
-	if want := `(deny process-exec (subpath "/usr/bin"))`; !strings.Contains(policy, want) {
-		t.Errorf("the exclusion is missing %v:\n%v", want, policy)
-	}
-}
-
 // TestConfigurationErrors checks that what cannot appear in a rule is refused
 // while the configuration is still in hand, rather than when a command is
 // about to run.
@@ -271,9 +250,12 @@ func TestConfigurationErrors(t *testing.T) {
 		perm string
 		want error
 	}{
-		{"read_fs('relative/path')", sbpl.ErrPathNotAbsolute},
-		{"read_fs('/private/tmp/a\"b')", sbpl.ErrPathNotRepresentable},
-		{"read_fs()", cmdperms.ErrNoArguments},
+		{"read_regex()", cmdperms.ErrNoArguments},
+		{"read_regex('')", permissions.ErrInvalidFileRegex},
+		{"read_regex('[')", permissions.ErrInvalidFileRegex},
+		{"read_regex('^/tmp/\n$')", sbpl.ErrInvalidRegex},
+		{"read_glob('relative/*.log')", permissions.ErrInvalidFileGlob},
+		{"exec_regex()", cmdperms.ErrNoArguments},
 		{"process()", cmdperms.ErrNoArguments},
 		{"process('sysctl_read')", cmdperms.ErrUnknownCapability},
 		{"mach_lookup()", cmdperms.ErrNoArguments},
@@ -298,22 +280,20 @@ func TestMatch(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("filesystem", func(t *testing.T) {
-		dec := compile(t, "read_fs('/private/tmp')")
+		dec := compile(t, "read_glob('/private/tmp/**')")
 		for _, tc := range []struct {
 			req  permissions.Request
 			want bool
 		}{
 			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/tmp/x"}, true},
 			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/etc/hosts"}, false},
+			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "relative/path"}, false},
 			{permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/private/tmp/x"}, false},
 			{permissions.FileRequest{Op: permissions.KindFileExec, Path: "/private/tmp/x"}, false},
 			{cmdperms.MachRequest{Name: "com.apple.logd"}, false},
 			{cmdperms.ProcessRequest{Capability: cmdperms.CapFork}, false},
 		} {
 			checkMatch(ctx, t, dec, tc.req, tc.want)
-		}
-		if _, err := dec.Check(ctx, permissions.FileRequest{Op: permissions.KindFileRead, Path: "relative/path"}); !errors.Is(err, sbpl.ErrPathNotAbsolute) {
-			t.Errorf("relative FileRequest: got %v, want %v", err, sbpl.ErrPathNotAbsolute)
 		}
 	})
 
@@ -365,7 +345,9 @@ func TestMatch(t *testing.T) {
 	t.Run("non-string registry arg", func(t *testing.T) {
 		reg := cmdperms.Registry()
 		for _, fn := range []string{
-			permissions.FuncReadFS,
+			permissions.FuncReadRegex,
+			permissions.FuncWriteRegex,
+			permissions.FuncExecRegex,
 			permissions.FuncNetConnect,
 			permissions.FuncSignal,
 			cmdperms.FuncMachLookup,
@@ -383,14 +365,14 @@ func TestMatch(t *testing.T) {
 	})
 }
 
-func checkMatch(ctx context.Context, t *testing.T, dec permissions.Decision, req permissions.Request, want bool) {
+func checkMatch(ctx context.Context, t *testing.T, dec *permissions.Decision, req permissions.Request, want bool) {
 	t.Helper()
-	got, err := dec.Check(ctx, req)
+	allowed, _, err := dec.Permits(ctx, req)
 	if err != nil {
 		t.Fatalf("%#v: %v", req, err)
 	}
-	if got.Allowed != want {
-		t.Errorf("%#v: allowed=%v, want %v", req, got.Allowed, want)
+	if allowed != want {
+		t.Errorf("%#v: allowed=%v, want %v", req, allowed, want)
 	}
 }
 
@@ -399,7 +381,7 @@ func checkMatch(ctx context.Context, t *testing.T, dec permissions.Decision, req
 // nothing.
 func TestCompileNeedsNoRegistries(t *testing.T) {
 	cfg, err := permissions.ParseYAML([]byte(
-		"actions:\n  allow:\n    - name: t\n      match: '^cmd'\n      permissions:\n        - \"exec_file('/bin/echo')\"\n"))
+		"allow:\n  - name: t\n    match: '^cmd'\n    permissions:\n      - \"exec_glob('/bin/echo')\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,18 +394,31 @@ func TestCompileNeedsNoRegistries(t *testing.T) {
 // why it is a function rather than a loop at each call site: SBPL is
 // last-match-wins, so every grant has to precede every withholding.
 func TestSBPLOrdering(t *testing.T) {
-	dec := compile(t, "exec_file('/bin/echo')",
-		"read_fs('/private/etc')", "!read_file('/private/etc/hosts')")
-	dec.Argv = []string{"/bin/echo"}
-	profile, err := cmdperms.SBPL(dec)
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - name: test
+    match: '^/bin/echo$'
+    permissions:
+      - "exec_glob('/bin/echo')"
+      - "read_glob('/private/etc/**')"
+      - "!read_glob('/private/etc/hosts')"
+`))
 	if err != nil {
-		t.Fatalf("SBPL: %v", err)
+		t.Fatal(err)
+	}
+	pol, err := cmdperms.Compile(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, _, err := cmdperms.Eval(context.Background(), pol, permissions.ActionRequest{Argv: []string{"/bin/echo"}}, nil)
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
 	}
 	if n := strings.Count(profile, "(deny default)"); n != 1 {
 		t.Errorf("got %v (deny default) lines, want 1", n)
 	}
-	allow := strings.Index(profile, `(allow file-read* file-map-executable (subpath "/private/etc"))`)
-	deny := strings.Index(profile, `(deny file-read* file-map-executable (literal "/private/etc/hosts")`)
+	allow := strings.Index(profile, `(allow file-read* file-map-executable (regex #"^/private/etc(/.*)?$"))`)
+	deny := strings.Index(profile, `(deny file-read* file-map-executable (regex #"^/private/etc/hosts$"))`)
 	switch {
 	case allow < 0 || deny < 0:
 		t.Fatalf("a rule is missing:\n%v", profile)
@@ -433,9 +428,91 @@ func TestSBPLOrdering(t *testing.T) {
 }
 
 // TestSBPLNeedsACommand records that there is no profile without one: the
-// loader fragment is rendered for Argv[0].
+// loader fragment is rendered for Argv()[0].
 func TestSBPLNeedsACommand(t *testing.T) {
-	if _, err := cmdperms.SBPL(permissions.Decision{Allowed: true}); !errors.Is(err, cmdperms.ErrNoCommand) {
+	if _, err := cmdperms.SBPL(&permissions.Decision{}); !errors.Is(err, cmdperms.ErrNoCommand) {
 		t.Errorf("got %v, want ErrNoCommand", err)
+	}
+	if _, err := cmdperms.SBPL(nil); !errors.Is(err, cmdperms.ErrNoCommand) {
+		t.Errorf("nil: got %v, want ErrNoCommand", err)
+	}
+}
+
+func TestRegexMatchingAndMisorderedRegistry(t *testing.T) {
+	ctx := context.Background()
+	dec := compile(t,
+		`read_glob('/var/log/*.log')`,
+		`!read_glob('/var/log/secret*.log')`,
+		`write_regex('^/tmp/work/.*$')`,
+	)
+	checkMatch(ctx, t, dec, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/var/log/app.log"}, true)
+	checkMatch(ctx, t, dec, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/var/log/secret1.log"}, false)
+	checkMatch(ctx, t, dec, permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/work/out.txt"}, true)
+	checkMatch(ctx, t, dec, permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/var/log/app.log"}, false)
+
+	// Compiling with DefaultRegistry ahead of cmdperms.Registry leaves
+	// *permissions.FileRegexPermission in the decision; SBPL must refuse it
+	// rather than silently dropping the rule.
+	cfg, err := permissions.ParseYAML([]byte(
+		"allow:\n  - name: t\n    match: '^cmd'\n    permissions:\n      - \"read_glob('/var/log/*.log')\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), cmdperms.Registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	badDec, err := pol.CheckAction(ctx, []string{"cmd"}, nil)
+	if err != nil || !badDec.Allowed() {
+		t.Fatalf("%+v, %v", badDec, err)
+	}
+	if _, err := cmdperms.SBPL(badDec); !errors.Is(err, cmdperms.ErrCannotEnforce) {
+		t.Errorf("SBPL with DefaultRegistry-first FileRegexPermission: got %v, want ErrCannotEnforce", err)
+	}
+}
+
+func TestDecisionSingleUse(t *testing.T) {
+	ctx := context.Background()
+	cfg, err := permissions.ParseYAML([]byte(`
+allow:
+  - name: echo
+    match: '^/bin/echo$'
+    permissions:
+      - "exec_glob('/bin/echo')"
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := cmdperms.Compile(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, dec, err := cmdperms.Eval(ctx, pol, permissions.ActionRequest{Argv: []string{"/bin/echo"}}, nil)
+	if err != nil {
+		t.Fatalf("Eval: %v", err)
+	}
+	if !dec.Expired() {
+		t.Errorf("dec.Expired() = false after Eval, want true")
+	}
+	if dec.Allowed() {
+		t.Errorf("dec.Allowed() = true on second call after Eval, want false")
+	}
+	if got := dec.Allow(); got != nil {
+		t.Errorf("dec.Allow() = %v after Eval, want nil", got)
+	}
+
+	dec2, err := pol.CheckAction(ctx, []string{"/bin/echo"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmdperms.SBPL(dec2); err != nil {
+		t.Fatalf("SBPL: %v", err)
+	}
+	if !dec2.Expired() {
+		t.Errorf("dec2.Expired() = false after SBPL, want true")
+	}
+	if got := dec2.Allow(); got != nil {
+		t.Errorf("dec2.Allow() = %v after SBPL, want nil", got)
 	}
 }

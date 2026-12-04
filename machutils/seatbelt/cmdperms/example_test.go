@@ -21,15 +21,14 @@ import (
 // exclusion rendered first would be overridden by the grant that followed it.
 func Example() {
 	const spec = `
-actions:
-  allow:
-    - name: read-the-project
-      match: '^/bin/cat'
-      permissions:
-        - "exec_file('/bin/cat')"
-        - "read_fs('/private/tmp/project')"
-        - "!read_file('/private/tmp/project/.env')"
-        - "process('runtime', 'stdio')"
+allow:
+  - name: read-the-project
+    match: '^/bin/cat'
+    permissions:
+      - "exec_glob('/bin/cat')"
+      - "read_glob('/private/tmp/project/**')"
+      - "!read_glob('/private/tmp/project/.env')"
+      - "process('runtime', 'stdio')"
 `
 	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(spec))
@@ -38,13 +37,13 @@ actions:
 	}
 	// This registry and the permissions package's own satisfy the essential
 	// vocabulary between them, which Compile requires.
-	pol, err := cfg.Compile(ctx, permissions.DefaultRegistry(), cmdperms.Registry())
+	pol, err := cmdperms.Compile(ctx, cfg)
 	if err != nil {
 		panic(err)
 	}
 	dec, err := pol.CheckAction(ctx, []string{"/bin/cat", "notes.txt"}, nil)
-	if err != nil || !dec.Allowed {
-		panic(fmt.Sprintf("%v: %v", err, dec.Reason))
+	if err != nil || !dec.Allowed() {
+		panic(fmt.Sprintf("%v: %v", err, dec.Reason()))
 	}
 
 	var fragments []string
@@ -84,12 +83,11 @@ actions:
 // says.
 func ExampleErrCannotEnforce() {
 	const spec = `
-actions:
-  allow:
-    - name: fetch
-      match: '^curl'
-      permissions:
-        - "net_connect('api.example.com:443')"
+allow:
+  - name: fetch
+    match: '^curl'
+    permissions:
+      - "net_connect('api.example.com:443')"
 `
 	cfg, err := permissions.ParseYAML([]byte(spec))
 	if err != nil {

@@ -286,3 +286,78 @@ func TestMachAndNetworkFragments(t *testing.T) {
 		}
 	}
 }
+
+func TestRegexFileFragments(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fn   func(...string) (string, error)
+		args []string
+		want string
+	}{
+		{
+			name: "allow read single",
+			fn:   sbpl.AllowReadRegex,
+			args: []string{`^/private/var/log/[^/]*\.log$`},
+			want: "(allow file-read-metadata (path-ancestors \"/private/var/log\"))\n" +
+				`(allow file-read* file-map-executable (regex #"^/private/var/log/[^/]*\.log$"))` + "\n",
+		},
+		{
+			name: "allow write sorted and deduped",
+			fn:   sbpl.AllowWriteRegex,
+			args: []string{`^/tmp/b$`, `^/tmp/a$`, `^/tmp/b$`},
+			want: "(allow file-read-metadata (path-ancestors \"/private/tmp/a\") (path-ancestors \"/private/tmp/b\") (path-ancestors \"/tmp/a\") (path-ancestors \"/tmp/b\"))\n" +
+				"(allow file-read-metadata (literal \"/tmp/a\") (literal \"/tmp/b\"))\n" +
+				`(allow file-write* (regex #"^/private/tmp/a$") (regex #"^/private/tmp/b$") (regex #"^/tmp/a$") (regex #"^/tmp/b$"))` + "\n",
+		},
+		{
+			name: "deny read with double quote",
+			fn:   sbpl.DenyReadRegex,
+			args: []string{`^/private/tmp/a"b\.txt$`},
+			want: `(deny file-read* file-map-executable (regex "^/private/tmp/a\"b\\.txt$"))` + "\n",
+		},
+		{
+			name: "deny write",
+			fn:   sbpl.DenyWriteRegex,
+			args: []string{`^/tmp/locked(/.*)?$`},
+			want: `(deny file-write* (regex #"^/private/tmp/locked(/.*)?$") (regex #"^/tmp/locked(/.*)?$"))` + "\n",
+		},
+		{
+			name: "allow exec",
+			fn:   sbpl.AllowExecRegex,
+			args: []string{`^/bin/echo$`},
+			want: "(allow file-read-metadata (path-ancestors \"/bin/echo\"))\n" +
+				`(allow process-exec (regex #"^/bin/echo$"))` + "\n",
+		},
+		{
+			name: "deny exec",
+			fn:   sbpl.DenyExecRegex,
+			args: []string{`^/bin/rm$`},
+			want: `(deny process-exec (regex #"^/bin/rm$"))` + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.fn(tc.args...)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			if _, err := sbpl.Compose("", got); err != nil {
+				t.Errorf("Compose rejected generated fragment %q: %v", got, err)
+			}
+		})
+	}
+
+	for _, fn := range []func(...string) (string, error){
+		sbpl.AllowReadRegex, sbpl.AllowWriteRegex, sbpl.AllowExecRegex,
+		sbpl.DenyReadRegex, sbpl.DenyWriteRegex, sbpl.DenyExecRegex,
+	} {
+		for _, bad := range [][]string{nil, {""}, {"["}, {"^/tmp/\n$"}, {"^/tmp/\x00$"}} {
+			if _, err := fn(bad...); !errors.Is(err, sbpl.ErrInvalidRegex) {
+				t.Errorf("fn(%q): got %v, want %v", bad, err, sbpl.ErrInvalidRegex)
+			}
+		}
+	}
+}
