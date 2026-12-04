@@ -10,11 +10,12 @@
 //
 //   - every function in [permissions.EssentialFuncs] that is not built in to
 //     the permissions package itself: net_connect and signal, plus seatbelt
-//     implementations of read_regex, write_regex and exec_regex (and via them
-//     read_glob, write_glob and exec_glob) ahead of [permissions.DefaultRegistry]
-//     so they render as SBPL regex rules. A program compiling a configuration
-//     must provide all of them or refuse them by group, so that a configuration
-//     is never accepted and its rules then ignored.
+//     implementations of read_regex, write_regex, exec_regex (and via them
+//     read_glob, write_glob and exec_glob), and action ahead of
+//     [permissions.DefaultRegistry] so they render as SBPL rules. [Compile]
+//     also exposes named allow actions to use('action-name') and enforces that
+//     subcommands permitted via action(...) run with the same permissions as
+//     the parent.
 //   - the functions implied by what [cloudeng.io/macos/machutils/seatbelt/sbpl]
 //     can express but the essential vocabulary does not name: mach_lookup and
 //     process. Mach is a macOS mechanism with no counterpart elsewhere, and

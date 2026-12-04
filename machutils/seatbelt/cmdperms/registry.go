@@ -25,6 +25,7 @@ func init() {
 	for _, f := range permissions.FileFuncs() {
 		permissions.Register(funcs, f.Name, fileRegexFactory(f))
 	}
+	permissions.Register(funcs, permissions.FuncAction, newAction)
 	permissions.Register(funcs, permissions.FuncNetConnect, newNetConnect)
 	permissions.Register(funcs, permissions.FuncSignal, newSignal)
 	permissions.Register(funcs, FuncMachLookup, newMachLookup)

@@ -18,10 +18,15 @@ import (
 // them read_glob and write_glob), followed by [permissions.DefaultRegistry] for
 // the action and environment functions, plus any extra a caller has of its own.
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error) {
+	cloned, table, err := prepareConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, actionTableKey{}, table)
 	regs := append([]*permissions.Registry{
 		Registry(), permissions.DefaultRegistry(),
 	}, extra...)
-	return cfg.Compile(ctx, regs...)
+	return cloned.Compile(ctx, regs...)
 }
 
 // Eval matches req against pol and returns the SBPL the request should run
@@ -72,17 +77,23 @@ func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request,
 // loader comes first because it grants the least and anything after it may
 // narrow what it allowed.
 func SBPL(dec *permissions.Decision) (string, error) {
-	if dec == nil || len(dec.Argv()) == 0 {
+	if dec == nil {
+		return "", ErrNoCommand
+	}
+	argv := dec.Argv()
+	if len(argv) == 0 {
 		return "", ErrNoCommand
 	}
 	allowPerms := dec.Allow()
 	denyPerms := dec.Deny()
 	if len(permissions.Of[*permissions.FileRegexPermission](allowPerms)) > 0 ||
-		len(permissions.Of[*permissions.FileRegexPermission](denyPerms)) > 0 {
-		return "", fmt.Errorf("%w: %T requires cmdperms.Registry before permissions.DefaultRegistry",
-			ErrCannotEnforce, (*permissions.FileRegexPermission)(nil))
+		len(permissions.Of[*permissions.FileRegexPermission](denyPerms)) > 0 ||
+		len(permissions.Of[*permissions.ActionPermission](allowPerms)) > 0 ||
+		len(permissions.Of[*permissions.ActionPermission](denyPerms)) > 0 {
+		return "", fmt.Errorf("%w: built-in permissions require cmdperms.Registry before permissions.DefaultRegistry",
+			ErrCannotEnforce)
 	}
-	loader, err := sbpl.Loader(dec.Argv()[0])
+	loader, err := sbpl.Loader(argv[0])
 	if err != nil {
 		return "", err
 	}

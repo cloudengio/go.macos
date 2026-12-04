@@ -71,7 +71,7 @@ func TestEval(t *testing.T) {
 	}
 	for _, want := range []string{
 		`(allow process-exec (regex #"^/bin/cat$"))`,
-		`(allow file-read* file-map-executable (regex #"^/private/tmp/notes(/.*)?$"))`,
+		`(allow file-read* file-map-executable (regex #"^/private/tmp/notes(/[^/]*)*$"))`,
 		`(allow sysctl-read)`,
 	} {
 		if !strings.Contains(profile, want) {
@@ -79,7 +79,7 @@ func TestEval(t *testing.T) {
 		}
 	}
 	// The exclusion has to follow the grant it subtracts from.
-	allow := strings.Index(profile, `(regex #"^/private/tmp/notes(/.*)?$")`)
+	allow := strings.Index(profile, `(regex #"^/private/tmp/notes(/[^/]*)*$")`)
 	deny := strings.Index(profile, `(deny file-read* file-map-executable (regex #"^/private/tmp/notes/\.secret$"))`)
 	if deny < 0 || deny < allow {
 		t.Errorf("the exclusion is missing or precedes its grant:\n%v", profile)

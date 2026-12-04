@@ -360,4 +360,16 @@ func TestRegexFileFragments(t *testing.T) {
 			}
 		}
 	}
+
+	got, err := sbpl.InvocationsRegex(true, `^/bin/echo$`)
+	if err != nil {
+		t.Fatalf("InvocationsRegex(true): %v", err)
+	}
+	want := "(allow process-fork)\n(allow file-read-metadata (path-ancestors \"/bin/echo\"))\n(allow process-exec (regex #\"^/bin/echo$\"))\n"
+	if got != want {
+		t.Errorf("InvocationsRegex: got %q, want %q", got, want)
+	}
+	if _, err := sbpl.InvocationsRegex(false); !errors.Is(err, sbpl.ErrEmptyInvocation) {
+		t.Errorf("InvocationsRegex(false): got %v, want %v", err, sbpl.ErrEmptyInvocation)
+	}
 }

@@ -192,6 +192,14 @@ spawn child processes (when allowFork is true) and execute the specified
 binaries. Each execPath is validated as absolute, resolved through symbolic
 links, and emitted with the metadata traversal grants needed to resolve it.
 
+### Func InvocationsRegex
+```go
+func InvocationsRegex(allowFork bool, patterns ...string) (string, error)
+```
+InvocationsRegex returns an SBPL fragment permitting the confined process
+to spawn child processes (when allowFork is true) and execute binaries whose
+paths match any of the specified regular expressions.
+
 ### Func Loader
 ```go
 func Loader(execPath string) (string, error)

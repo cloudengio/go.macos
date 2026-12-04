@@ -212,10 +212,9 @@ func TestProfile(t *testing.T) {
 	}
 	for _, want := range []string{
 		"; action: build",
-		"; denied: read_regex(",
 		"; env: PATH",
 		"(deny default)",
-		fmt.Sprintf(`(allow file-write* (regex #"^%s(/.*)?$")`, resolved),
+		fmt.Sprintf(`(allow file-write* (regex #"^%s(/[^/]*)*$")`, resolved),
 		"(deny file-read* file-map-executable",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -498,7 +497,7 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (regex #"^%s(/.*)?$")`, resolvedDir)) {
+	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (regex #"^%s(/[^/]*)*$")`, resolvedDir)) {
 		t.Errorf("the write grant from the second config file is missing:\n%s", stdout)
 	}
 	// The loader fragment is always emitted: a profile without it aborts the
@@ -632,9 +631,9 @@ allow:
 		t.Fatalf("profile with --read/--write: %v (stderr: %s)", err, stderr)
 	}
 	for _, want := range []string{
-		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s(/.*)?$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s(/[^/]*)*$")`, resolvedDir),
 		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s/[^/]*\.go$")`, resolvedDir),
-		fmt.Sprintf(`(allow file-write* (regex #"^%s/out(/.*)?$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-write* (regex #"^%s/out(/[^/]*)*$")`, resolvedDir),
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("missing %q in profile:\n%s", want, stdout)

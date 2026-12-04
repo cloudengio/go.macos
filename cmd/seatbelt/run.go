@@ -179,11 +179,6 @@ func writeProfile(out *os.File, dec *permissions.Decision, profile string) error
 	if _, err := fmt.Fprintf(out, "; action: %v\n", dec.Action()); err != nil {
 		return err
 	}
-	for _, p := range dec.Deny() {
-		if _, err := fmt.Fprintf(out, "; denied: %v\n", p); err != nil {
-			return err
-		}
-	}
 	for _, e := range dec.Env() {
 		name, _, _ := strings.Cut(e, "=")
 		if _, err := fmt.Fprintf(out, "; env: %v\n", name); err != nil {

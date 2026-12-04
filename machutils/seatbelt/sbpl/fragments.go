@@ -175,6 +175,28 @@ func Invocations(allowFork bool, execPaths ...string) (string, error) {
 	return out.String(), nil
 }
 
+// InvocationsRegex returns an SBPL fragment permitting the confined process to
+// spawn child processes (when allowFork is true) and execute binaries whose
+// paths match any of the specified regular expressions.
+func InvocationsRegex(allowFork bool, patterns ...string) (string, error) {
+	if !allowFork && len(patterns) == 0 {
+		return "", ErrEmptyInvocation
+	}
+	var out strings.Builder
+	if allowFork {
+		out.WriteString("(allow process-fork)\n")
+	}
+	if len(patterns) == 0 {
+		return out.String(), nil
+	}
+	execRules, err := AllowExecRegex(patterns...)
+	if err != nil {
+		return "", err
+	}
+	out.WriteString(execRules)
+	return out.String(), nil
+}
+
 // AllowRead returns an SBPL fragment permitting file reads and executable
 // memory mappings for the specified paths, together with directory metadata
 // traversal along their ancestors.
