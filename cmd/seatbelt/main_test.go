@@ -29,12 +29,12 @@ var binary string
 const marker = ": policy-test;"
 
 func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "cloudeng-seatbelt-test")
+	tmpDir, err := os.MkdirTemp("", "seatbelt-test")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "cloudeng-seatbelt"), ".")
+	bin, err := executil.GoBuild(context.Background(), filepath.Join(tmpDir, "seatbelt"), ".")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to build the command: %v\n", err)
 		os.RemoveAll(tmpDir)
@@ -76,10 +76,10 @@ permissions:
 actions:
   deny:
     - name: no-push
-      match: '^git\s+push\b'
+      match: '^/bin/sh -c git\s+push\b'
   allow:
     - name: build
-      match: '^:\s*policy-test;.*'
+      match: '^/bin/sh -c :\s*policy-test;'
       permissions:
         - use('shell')
         # The workspace is readable and one file in it is not, which is what
@@ -163,17 +163,22 @@ func TestRunRefusals(t *testing.T) {
 	}
 }
 
-// TestRunReportsAnUnexecutableProfile verifies the diagnostic for the failure
-// that would otherwise be silent. A profile that does not permit executing the
-// command aborts it during exec with no output at all, so the question is
-// answered while there is still somewhere to print the answer.
-func TestRunReportsAnUnexecutableProfile(t *testing.T) {
+// TestRunUnderAConfigurationGrantingNoExec records what a configuration that
+// names no exec permission at all now does. The loader fragment permits
+// executing the command the request named, so the command itself runs; what it
+// does not permit is anything that command goes on to exec.
+//
+// /bin/sh is the case that shows it, because it re-execs itself as /bin/bash.
+// Nothing can predict that from a configuration, so the shell's own message is
+// the diagnostic - which is the reason to assert that it reaches stderr rather
+// than that the failure is explained in advance.
+func TestRunUnderAConfigurationGrantingNoExec(t *testing.T) {
 	dir := t.TempDir()
 	spec := `
 actions:
   allow:
     - name: build
-      match: '^build\b.*'
+      match: '^/bin/sh -c build\b'
       permissions:
         - process('fork', 'stdio')
         - write_fs('/private/tmp')
@@ -186,13 +191,8 @@ actions:
 	if err == nil {
 		t.Fatalf("expected a failure, got stdout %q", stdout)
 	}
-	for _, want := range []string{
-		"does not permit executing the command: /bin/sh",
-		"exec_file('/bin/sh')",
-		// The shell re-execs itself, which the error has to say because
-		// nothing else will.
-		"/bin/bash",
-	} {
+	// The binary the shell could not reach, and the reason, both named.
+	for _, want := range []string{"/bin/bash", "not permitted"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("got stderr %q, want it to mention %q", stderr, want)
 		}
@@ -213,8 +213,8 @@ func TestProfile(t *testing.T) {
 	}
 	for _, want := range []string{
 		"; action: build",
-		"; granted: exec_file('/bin/sh', '/bin/bash')",
-		"; withheld: read_file(",
+		"; allowed: exec_file('/bin/sh', '/bin/bash')",
+		"; denied: read_file(",
 		"; env: PATH",
 		"(deny default)",
 		fmt.Sprintf(`(allow file-write* (subpath %q))`, resolved),
@@ -471,10 +471,10 @@ func TestHookAbstains(t *testing.T) {
 	}
 }
 
-// TestProfileWithBoundMultiConfigAndJSON verifies --bound, comma-separated
-// config files, JSON configs, --loader=false, and direct command resolution.
-func TestProfileWithBoundMultiConfigAndJSON(t *testing.T) {
-	dir, writable, config := workspace(t)
+// TestProfileMultiConfigAndJSON verifies comma-separated config files, JSON
+// configs, and direct command resolution.
+func TestProfileMultiConfigAndJSON(t *testing.T) {
+	dir, _, config := workspace(t)
 	extra := filepath.Join(dir, "extra.yaml")
 	if err := os.WriteFile(extra, []byte(`
 actions:
@@ -487,38 +487,26 @@ actions:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	bound := filepath.Join(dir, "bound.yaml")
-	if err := os.WriteFile(bound, []byte(`
-actions:
-  allow:
-    - name: ceiling
-      match: '.'
-      permissions:
-        - exec_fs('/bin')
-        - write_fs('`+writable+`')
-        - process('fork', 'stdio')
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Direct invocation (no --shell) with comma-separated configs, --bound, and --loader=false.
+	// Direct invocation (no --shell) with comma-separated configs. The second
+	// file adds an action the first does not have, which is what reading them
+	// in order is for.
 	stdout, stderr, err := run(t, "profile",
 		"--config="+config+","+extra,
-		"--bound="+bound,
-		"--loader=false",
 		"/bin/echo", "hi")
 	if err != nil {
 		t.Fatalf("%v (stderr: %s)", err, stderr)
 	}
-	resolvedWritable, err := filepath.EvalSymlinks(writable)
+	resolvedDir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (subpath %q))`, resolvedWritable)) {
-		t.Errorf("bound did not clamp write grant:\n%s", stdout)
+	if !strings.Contains(stdout, fmt.Sprintf(`(allow file-write* (subpath %q))`, resolvedDir)) {
+		t.Errorf("the write grant from the second config file is missing:\n%s", stdout)
 	}
-	if strings.Contains(stdout, "(allow sysctl-read)") {
-		t.Errorf("--loader=false should omit sysctl-read:\n%s", stdout)
+	// The loader fragment is always emitted: a profile without it aborts the
+	// command during exec with no output and nothing to attribute it to.
+	if !strings.Contains(stdout, "(allow sysctl-read)") {
+		t.Errorf("the loader fragment is missing:\n%s", stdout)
 	}
 
 	// JSON configuration file.
@@ -583,7 +571,7 @@ func TestHookQuoting(t *testing.T) {
 actions:
   allow:
     - name: build
-      match: '^:\s*policy-test;.*'
+      match: '^/bin/sh -c :\s*policy-test;'
       permissions:
         - exec_file('/bin/sh', '/bin/bash')
         - process('fork', 'stdio')

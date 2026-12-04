@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/macos/machutils/seatbelt/sbexec"
+	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
 // There is no TestMain. The test binary imports the package, which is the
@@ -38,11 +38,20 @@ func writable(t *testing.T) string {
 	return resolved
 }
 
+// testBinaries are the commands these tests run. They are named individually
+// because [sbpl.Invocations] takes literal paths: SBPL can express
+// process-exec over a subtree, and sbpl cannot yet emit it.
+var testBinaries = []string{
+	// /bin/sh re-execs itself as /bin/bash, so naming only the command asked
+	// for aborts it during exec with nothing to say why.
+	"/bin/sh", "/bin/bash", "/bin/cat", "/bin/echo", "/bin/sleep",
+}
+
 // testProfile returns a profile permissive enough to run the few binaries
 // these tests use, writing only under dir.
 //
 // The reads are what running a shell under a deny-default profile was measured
-// to need beyond [seatbelt.Loader]. None is guessable and none stops the shell
+// to need beyond [sbpl.Loader]. None is guessable and none stops the shell
 // from running, which is the reason to name them here: each arrives as a
 // warning on stderr, and a warning on stderr is enough to fail a test that
 // compares a command's output.
@@ -67,16 +76,32 @@ func testProfile(t *testing.T, dir string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := seatbelt.Profile{SysctlRead: true}
-	p.Read = seatbelt.Access{Allow: seatbelt.Subtree(
-		"/private/var/select", "/bin", "/usr/bin", "/dev/fd", cwd, dir)}
-	p.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/bin", "/usr/bin")}
-	p.Write = seatbelt.Access{Allow: seatbelt.Subtree(dir)}
-	s, err := p.SBPL()
+	// The loader fragment is for /bin/sh because most of these tests run one,
+	// but it is not what makes the others runnable: it grants the data read of
+	// the root directory that any confined exec needs, and the reads below
+	// cover the other binaries' own images.
+	loader, err := sbpl.Loader("/bin/sh")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s
+	invocations, err := sbpl.Invocations(true, testBinaries...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := sbpl.AllowRead(sbpl.Subtree(
+		"/private/var/select", "/bin", "/usr/bin", "/dev/fd", cwd, dir)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := sbpl.AllowWrite(sbpl.Subtree(dir)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := sbpl.Compose(loader, invocations, read, write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile
 }
 
 // command returns a Cmd with an absolute path, which is what a profile can be
@@ -406,9 +431,13 @@ func TestRefusals(t *testing.T) {
 // so the exec is subject to it - and the caller gets this package's message
 // and exit status rather than a process that dies with nothing to say why.
 func TestProfileForbiddingTheExec(t *testing.T) {
-	// Loader is what a dynamically linked binary needs in order to start. It
-	// permits no exec at all, which is the commonest way to write this mistake.
-	profile, err := seatbelt.Profile{SysctlRead: true}.SBPL()
+	// A profile with no loader fragment and no exec grant at all, which is the
+	// commonest way to write this mistake.
+	runtime, err := sbpl.ProcessRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := sbpl.Compose("", runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,9 +481,8 @@ func TestRunClosesTheProfileDescriptor(t *testing.T) {
 // starting the command, since nothing reads it until the child exists.
 func TestLargeProfile(t *testing.T) {
 	dir := writable(t)
-	// Built as text rather than from a Profile because PathSet.Normalize
-	// subsumes paths under a subtree it already grants, so a profile naming
-	// thousands of directories under one of them renders as small as the one.
+	// Built as text rather than out of sbpl fragments so that the size is the
+	// thing under test and not whatever a renderer happens to emit.
 	var sb strings.Builder
 	sb.WriteString(testProfile(t, dir))
 	for i := 0; sb.Len() < 256*1024; i++ {

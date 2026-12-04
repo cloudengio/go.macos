@@ -17,10 +17,9 @@ import (
 
 func TestShellQuoteAndAlreadyWrapped(t *testing.T) {
 	t.Parallel()
-	// Paths with spaces and single quotes in self, config, and bound.
+	// Paths with spaces and single quotes in self and config.
 	fl := &hookFlags{
 		Config: "/tmp/my configs/bob's policy.yaml",
-		Bound:  "/tmp/bounds/strict's.yaml",
 	}
 	self := "/Applications/My Tools/cloudeng's-seatbelt"
 	innerCmds := []string{
@@ -40,11 +39,8 @@ func TestShellQuoteAndAlreadyWrapped(t *testing.T) {
 				t.Errorf("alreadyWrapped accepted trailing %q on %q", suffix, wrapped+suffix)
 			}
 		}
-		if alreadyWrapped(self, &hookFlags{Config: "/tmp/other.yaml", Bound: fl.Bound}, wrapped) {
+		if alreadyWrapped(self, &hookFlags{Config: "/tmp/other.yaml"}, wrapped) {
 			t.Errorf("alreadyWrapped accepted mismatched --config")
-		}
-		if alreadyWrapped(self, &hookFlags{Config: fl.Config}, wrapped) {
-			t.Errorf("alreadyWrapped accepted mismatched --bound")
 		}
 		if alreadyWrapped("/Applications/Other/sb", fl, wrapped) {
 			t.Errorf("alreadyWrapped accepted mismatched self")
@@ -104,16 +100,15 @@ func TestSplitAndAbsConfigList(t *testing.T) {
 	}
 }
 
-func TestDecideWithBoundAndErrors(t *testing.T) {
+func TestDecideAndErrors(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "policy.yaml")
-	boundPath := filepath.Join(dir, "bound.yaml")
 	if err := os.WriteFile(cfgPath, []byte(`
 actions:
   allow:
-    - name: all
-      match: '.*'
+    - name: only-echo
+      match: '^/bin/sh -c echo\b'
       permissions:
         - exec_file('/bin/sh', '/bin/bash')
         - process('fork', 'stdio')
@@ -121,19 +116,8 @@ actions:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(boundPath, []byte(`
-actions:
-  allow:
-    - name: only-echo
-      match: '^echo\b'
-      permissions:
-        - exec_file('/bin/sh', '/bin/bash')
-        - process('fork', 'stdio')
-`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
-	fl := &hookFlags{Config: cfgPath, Bound: boundPath}
+	fl := &hookFlags{Config: cfgPath}
 	payload := func(cmd string) []byte {
 		b, _ := json.Marshal(claudeInput{
 			HookEventName: "PreToolUse",
@@ -143,12 +127,13 @@ actions:
 		return b
 	}
 
-	// Allowed by both config and bound.
+	// Allowed, and rewritten to run under the run subcommand, which is what
+	// makes the decision the kernel's rather than the harness's.
 	out, err := decide(context.Background(), fl, "/usr/local/bin/sb", payload("echo ok"))
-	if err != nil || !strings.Contains(string(out), `"allow"`) || !strings.Contains(string(out), "--bound=") {
+	if err != nil || !strings.Contains(string(out), `"allow"`) || !strings.Contains(string(out), "run --config=") {
 		t.Fatalf("allowed echo: got (%s, %v)", out, err)
 	}
-	// Denied by bound even though config allows it.
+	// A command line no action matches is denied rather than passed through.
 	out, err = decide(context.Background(), fl, "/usr/local/bin/sb", payload("ls -la"))
 	if err != nil || !strings.Contains(string(out), `"deny"`) {
 		t.Fatalf("disallowed ls: got (%s, %v)", out, err)
@@ -176,8 +161,8 @@ func FuzzShellQuoteRoundTrip(f *testing.F) {
 	f.Add(`a'\''b`)
 	f.Add("multi\nline\tcommand\r\n")
 
-	fl := &hookFlags{Config: "/etc/seatbelt/policy.yaml", Bound: "/etc/seatbelt/bound.yaml"}
-	const self = "/usr/local/bin/cloudeng-seatbelt"
+	fl := &hookFlags{Config: "/etc/seatbelt/policy.yaml"}
+	const self = "/usr/local/bin/seatbelt"
 
 	f.Fuzz(func(t *testing.T, cmd string) {
 		q := shellQuote(cmd)
@@ -196,13 +181,13 @@ func FuzzShellQuoteRoundTrip(f *testing.F) {
 }
 
 func FuzzAlreadyWrappedNoBypass(f *testing.F) {
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/etc/b.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml --bound=/etc/b.yaml --shell -- 'echo hi'")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "", "/usr/local/bin/sb run --config=/etc/p.yaml --shell -- 'echo hi' && rm -rf /")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "", "'/usr/local/bin/sb' run --config='/etc/p.yaml' --shell -- 'echo '\\''hi'\\'''")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "", "/usr/local/bin/sb-evil run --config=/etc/p.yaml --shell -- 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml --shell -- 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml --shell -- 'echo hi' && rm -rf /")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "'/usr/local/bin/sb' run --config='/etc/p.yaml' --shell -- 'echo '\\''hi'\\'''")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb-evil run --config=/etc/p.yaml --shell -- 'echo hi'")
 
-	f.Fuzz(func(t *testing.T, self, cfg, bound, command string) {
-		fl := &hookFlags{Config: cfg, Bound: bound}
+	f.Fuzz(func(t *testing.T, self, cfg, command string) {
+		fl := &hookFlags{Config: cfg}
 		if !alreadyWrapped(self, fl, command) {
 			return
 		}
@@ -212,8 +197,8 @@ func FuzzAlreadyWrappedNoBypass(f *testing.F) {
 		unquotedPrefix := wrapPrefix(self, fl, false)
 		rest, ok := strings.CutPrefix(command, quotedPrefix)
 		if !ok {
-			if !isShellSafeToken(self) || !isShellSafeToken(cfg) || (bound != "" && !isShellSafeToken(bound)) {
-				t.Fatalf("accepted unquoted prefix with unsafe tokens: self=%q cfg=%q bound=%q cmd=%q", self, cfg, bound, command)
+			if !isShellSafeToken(self) || !isShellSafeToken(cfg) {
+				t.Fatalf("accepted unquoted prefix with unsafe tokens: self=%q cfg=%q cmd=%q", self, cfg, command)
 			}
 			rest, ok = strings.CutPrefix(command, unquotedPrefix)
 			if !ok {
@@ -239,7 +224,7 @@ func FuzzHookDecidePayload(f *testing.F) {
 actions:
   allow:
     - name: test
-      match: '^:\s*policy-test;'
+      match: '^/bin/sh -c :\s*policy-test;'
       permissions:
         - exec_file('/bin/sh', '/bin/bash')
         - process('fork', 'stdio')
@@ -247,7 +232,7 @@ actions:
 		f.Fatal(err)
 	}
 	fl := &hookFlags{Config: cfgPath}
-	const self = "/usr/local/bin/cloudeng-seatbelt"
+	const self = "/usr/local/bin/seatbelt"
 	ctx := context.Background()
 
 	f.Fuzz(func(t *testing.T, payload []byte) {

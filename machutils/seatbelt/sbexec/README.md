@@ -193,9 +193,10 @@ this the entry point of a helper binary rather than something a long-lived
 process calls.
 
 The profile has to satisfy the dynamic loader of the new image as well as
-the command itself. Loader documents what the loader was measured to need,
-which is less than is usually assumed; what the command needs in order to do
-its work is a separate question and a larger one.
+the command itself. Loader in cloudeng.io/macos/machutils/seatbelt/sbpl
+documents what the loader was measured to need, which is less than is
+usually assumed; what the command needs in order to do its work is a
+separate question and a larger one.
 
 ### Func Run
 ```go

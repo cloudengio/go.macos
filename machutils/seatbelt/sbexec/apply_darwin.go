@@ -86,9 +86,10 @@ func Apply(profile string) error {
 // process calls.
 //
 // The profile has to satisfy the dynamic loader of the new image as well as
-// the command itself. Loader documents what the loader was measured to need,
-// which is less than is usually assumed; what the command needs in order to do
-// its work is a separate question and a larger one.
+// the command itself. Loader in cloudeng.io/macos/machutils/seatbelt/sbpl
+// documents what the loader was measured to need, which is less than is
+// usually assumed; what the command needs in order to do its work is a
+// separate question and a larger one.
 func Exec(profile string, argv, env []string) error {
 	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
 		return ErrNoCommand

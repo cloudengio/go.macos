@@ -4,7 +4,7 @@
 
 //go:build darwin
 
-// Command cloudeng-seatbelt runs commands under seatbelt policies described by
+// Command seatbelt runs commands under seatbelt policies described by
 // a cloudeng.io/cmdutil/permissions configuration, and answers the pre-tool
 // hooks of agent harnesses so that the commands an agent runs are confined by
 // the kernel rather than by a pattern match.
@@ -24,15 +24,18 @@ import (
 	"cloudeng.io/cmdutil/subcmd"
 )
 
-const cmdSpec = `name: cloudeng-seatbelt
+const cmdSpec = `name: seatbelt
 summary: |-
   run commands under seatbelt policies described by a permissions configuration.
 
-  A configuration names actions, matched by regular expression against a
-  command line, and the permissions each one is granted. Matching a command
-  line is not a boundary and is not meant to be one: it selects a policy, and
-  the kernel then enforces that policy on the syscalls the command makes,
-  whatever its command line said. A command line no action matches is refused.
+  A configuration names actions, matched by regular expression against the argv
+  of the command to be run, and the permissions each one is granted. The argv
+  matched is the argv run, so under --shell a pattern sees the leading
+  "/bin/sh -c" as well as the command line itself.
+
+  Matching is not a boundary and is not meant to be one: it selects a policy,
+  and the kernel then enforces that policy on the syscalls the command makes,
+  whatever its command line said. An argv no action matches is refused.
 commands:
   - name: run
     summary: |-

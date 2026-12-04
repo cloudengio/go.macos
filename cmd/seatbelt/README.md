@@ -1,8 +1,8 @@
-# [cloudeng.io/macos/cmd/cloudeng-seatbelt](https://pkg.go.dev/cloudeng.io/macos/cmd/cloudeng-seatbelt?tab=doc)
+# [cloudeng.io/macos/cmd/seatbelt](https://pkg.go.dev/cloudeng.io/macos/cmd/seatbelt?tab=doc)
 
 
-Command `cloudeng-seatbelt` runs commands under seatbelt policies described
-by a cloudeng.io/cmdutil/permissions configuration, and answers the pre-tool
+Command `seatbelt` runs commands under `seatbelt` policies described by a
+cloudeng.io/cmdutil/permissions configuration, and answers the pre-tool
 hooks of agent harnesses so that the commands an agent runs are confined by
 the kernel rather than by a pattern match.
 

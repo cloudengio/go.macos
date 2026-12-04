@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/macos/machutils/seatbelt"
+	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 	"cloudeng.io/os/executil"
 )
 
@@ -40,12 +40,12 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// runHelper runs the helper with sbpl on the descriptor it expects to find a
-// profile on, and the rest as the command to run.
-func runHelper(t *testing.T, sbpl string, args ...string) (string, string, error) {
+// runHelper runs the helper with the profile on the descriptor it expects to
+// find one on, and the rest as the command to run.
+func runHelper(t *testing.T, policy string, args ...string) (string, string, error) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "profile.sb")
-	if err := os.WriteFile(path, []byte(sbpl), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
 		t.Fatal(err)
 	}
 	profile, err := os.Open(path)
@@ -63,6 +63,23 @@ func runHelper(t *testing.T, sbpl string, args ...string) (string, string, error
 	return stdout.String(), stderr.String(), runErr
 }
 
+// compose builds a profile for execPath out of its loader fragment and the
+// fragments supplied, which is the shape every profile the helper is given
+// has: the loader first, because the image replacing the process has to reach
+// its own first instruction, then what the invocation is allowed to do.
+func compose(t *testing.T, execPath string, fragments ...string) string {
+	t.Helper()
+	loader, err := sbpl.Loader(execPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := sbpl.Compose(loader, fragments...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return profile
+}
+
 // TestHelper verifies the whole of what the helper is for: a command runs,
 // confined by a policy it was given no say in.
 func TestHelper(t *testing.T) {
@@ -72,25 +89,20 @@ func TestHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	grants := seatbelt.Profile{
-		// /bin/sh re-execs itself as /bin/bash, so both have to be permitted.
-		Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
-		Write: seatbelt.Access{Allow: seatbelt.Subtree(allowed)},
-		Fork:  true,
-		Stdio: true,
-	}
-	p, err := seatbelt.Composition{Base: seatbelt.Profile{SysctlRead: true}, Grants: []seatbelt.Profile{grants}}.Profile()
+	// /bin/sh re-execs itself as /bin/bash, so both have to be permitted.
+	invocations, err := sbpl.Invocations(true, "/bin/sh", "/bin/bash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sbpl, err := p.SBPL()
+	write, err := sbpl.AllowWrite(sbpl.Subtree(allowed)...)
 	if err != nil {
 		t.Fatal(err)
 	}
+	profile := compose(t, "/bin/sh", invocations, write)
 
 	script := fmt.Sprintf(`: > %v/w && echo wrote-inside; : > %v/w 2>/dev/null || echo blocked-outside`,
 		allowed, dir)
-	stdout, stderr, err := runHelper(t, sbpl, "/bin/sh", "-c", script)
+	stdout, stderr, err := runHelper(t, profile, "/bin/sh", "-c", script)
 	if err != nil {
 		t.Fatalf("%v (stderr: %s)", err, stderr)
 	}
@@ -105,7 +117,13 @@ func TestHelper(t *testing.T) {
 // anything when it cannot confine it. Running the command unconfined because
 // the policy did not arrive is the one outcome that must not happen.
 func TestHelperRefusals(t *testing.T) {
-	valid, err := seatbelt.Profile{SysctlRead: true}.SBPL()
+	// A profile that compiles and grants almost nothing, so that each case
+	// below fails for the reason it names and not for want of a policy.
+	runtime, err := sbpl.ProcessRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := sbpl.Compose("", runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,15 +159,11 @@ func TestHelperRefusals(t *testing.T) {
 // be named, which is what lets a caller pass descriptors of its own. With it
 // fixed at 3 the caller's first ExtraFiles entry was read as the profile.
 func TestHelperProfileFD(t *testing.T) {
-	p := seatbelt.Profile{SysctlRead: true}
-	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/echo")}
-	p.Stdio = true
-	sbpl, err := p.SBPL()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The loader fragment for /bin/echo already permits executing it, so
+	// nothing else is needed here.
+	policy := compose(t, "/bin/echo")
 	path := filepath.Join(t.TempDir(), "profile.sb")
-	if err := os.WriteFile(path, []byte(sbpl), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
 		t.Fatal(err)
 	}
 	profile, err := os.Open(path)
@@ -182,16 +196,14 @@ func TestHelperProfileFD(t *testing.T) {
 // than to the resolved path, so a helper that took the program from argv[0]
 // would change what every command sees as its own name.
 func TestHelperPreservesArgv0(t *testing.T) {
-	// Loader grants no exec, so the profile has to permit the shell, which
-	// re-execs itself as /bin/bash.
-	p := seatbelt.Profile{SysctlRead: true}
-	p.Exec = seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")}
-	p.Stdio = true
-	sbpl, err := p.SBPL()
+	// The loader fragment permits executing /bin/sh and nothing else, so the
+	// re-exec as /bin/bash has to be named.
+	invocations, err := sbpl.Invocations(false, "/bin/bash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, runErr := runHelper(t, sbpl, "-path=/bin/sh", "--", "my-chosen-name", "-c", "echo $0")
+	profile := compose(t, "/bin/sh", invocations)
+	stdout, stderr, runErr := runHelper(t, profile, "-path=/bin/sh", "--", "my-chosen-name", "-c", "echo $0")
 	if runErr != nil {
 		t.Fatalf("%v (stderr: %s)", runErr, stderr)
 	}

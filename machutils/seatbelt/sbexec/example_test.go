@@ -12,18 +12,28 @@ import (
 	"os"
 	"os/exec"
 
-	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/macos/machutils/seatbelt/sbexec"
+	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
-// ExampleRun is the whole of the package: render a profile, build an exec.Cmd as
-// usual, run it. It is not run here because the profile names directories that
-// only a real one would.
+// ExampleRun is the whole of the package: compose a profile, build an exec.Cmd
+// as usual, run it. It is not run here because the profile names directories
+// that only a real one would.
+//
+// A profile a command is exec'd under starts with [sbpl.Loader] for that
+// command, because the image replacing the process has to be able to reach its
+// own first instruction. Everything after it is what this invocation is
+// allowed to do.
 func ExampleRun() {
-	p := seatbelt.Profile{SysctlRead: true}
-	p.Exec = seatbelt.Access{Allow: seatbelt.Subtree("/usr/bin")}
-	p.Write = seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")}
-	profile, err := p.SBPL()
+	loader, err := sbpl.Loader("/usr/bin/git")
+	if err != nil {
+		log.Fatal(err)
+	}
+	write, err := sbpl.AllowWrite(sbpl.Subtree("/private/tmp/project/out")...)
+	if err != nil {
+		log.Fatal(err)
+	}
+	profile, err := sbpl.Compose(loader, write)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -40,7 +50,11 @@ func ExampleRun() {
 // what happens to the Cmd afterwards is the caller's business, and all of
 // os/exec still works on it.
 func ExampleConfine() {
-	profile, err := seatbelt.Profile{SysctlRead: true}.SBPL()
+	loader, err := sbpl.Loader("/usr/bin/git")
+	if err != nil {
+		log.Fatal(err)
+	}
+	profile, err := sbpl.Compose(loader)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -71,20 +85,31 @@ func ExampleConfine() {
 //
 // A profile a running process applies to itself can be far tighter than one it
 // can exec under, since nothing has to satisfy a dynamic loader afterwards.
+// That is why [sbpl.Compose] is given an empty loader fragment here.
 func ExampleApply() {
-	profile := seatbelt.Profile{
-		// Nothing may be written, nothing executed and nothing reached over
-		// the network: everything a Profile does not grant is denied.
-		Read:       seatbelt.Access{Allow: seatbelt.Subtree("/usr/lib", "/private/etc")},
-		MachLookup: seatbelt.MachSet{Names: []string{"com.apple.system.notification_center"}},
-		SysctlRead: true,
-		Stdio:      true,
-	}
-	sbpl, err := profile.SBPL()
+	// Nothing may be written, nothing executed and nothing reached over the
+	// network: everything these fragments do not grant is denied.
+	read, err := sbpl.AllowRead(sbpl.Subtree("/usr/lib", "/private/etc")...)
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := sbexec.Apply(sbpl); err != nil {
+	mach, err := sbpl.MachLookup("com.apple.system.notification_center")
+	if err != nil {
+		log.Fatal(err)
+	}
+	runtime, err := sbpl.ProcessRuntime()
+	if err != nil {
+		log.Fatal(err)
+	}
+	stdio, err := sbpl.Stdio()
+	if err != nil {
+		log.Fatal(err)
+	}
+	profile, err := sbpl.Compose("", read, mach, runtime, stdio)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := sbexec.Apply(profile); err != nil {
 		log.Fatal(err)
 	}
 	// From here on this process, and anything it goes on to exec, can do no
@@ -100,21 +125,31 @@ func ExampleApply() {
 // This is what a helper binary does, not what a long-lived process does. A
 // caller that wants to run several commands under different policies needs a
 // fresh process for each, since the first profile applied is the only one that
-// process will ever have. See cmd/cloudeng-seatbelt-helper and Example_broker.
+// process will ever have. See cmd/cloudeng-seatbelt-helper.
 func ExampleExec() {
-	sbpl, err := seatbelt.Composition{
-		Base: seatbelt.Profile{SysctlRead: true},
-		Grants: []seatbelt.Profile{{
-			Exec:  seatbelt.Access{Allow: seatbelt.Literal("/bin/sh", "/bin/bash")},
-			Write: seatbelt.Access{Allow: seatbelt.Subtree("/private/tmp/project/out")},
-			Fork:  true,
-			Stdio: true,
-		}},
-	}.SBPL()
+	loader, err := sbpl.Loader("/bin/sh")
+	if err != nil {
+		log.Fatal(err)
+	}
+	// /bin/sh re-execs itself as /bin/bash, so a profile naming only the
+	// command asked for aborts it during exec with nothing to say why.
+	invocations, err := sbpl.Invocations(true, "/bin/sh", "/bin/bash")
+	if err != nil {
+		log.Fatal(err)
+	}
+	write, err := sbpl.AllowWrite(sbpl.Subtree("/private/tmp/project/out")...)
+	if err != nil {
+		log.Fatal(err)
+	}
+	stdio, err := sbpl.Stdio()
+	if err != nil {
+		log.Fatal(err)
+	}
+	profile, err := sbpl.Compose(loader, invocations, write, stdio)
 	if err != nil {
 		log.Fatal(err)
 	}
 	argv := []string{"/bin/sh", "-c", ": > /private/tmp/project/out/w"}
 	// Exec does not return on success: this process is the command now.
-	log.Fatal(sbexec.Exec(sbpl, argv, os.Environ()))
+	log.Fatal(sbexec.Exec(profile, argv, os.Environ()))
 }

@@ -19,7 +19,6 @@ import (
 
 type hookFlags struct {
 	Config string `subcmd:"config,,configuration files as a comma separated list parsed in order; a .json extension selects JSON"`
-	Bound  string `subcmd:"bound,,optional configuration file whose matched action limits what any action can grant"`
 	Self   string `subcmd:"self,,absolute path to this binary to use in the rewritten command; the running executable by default"`
 	Decide bool   `subcmd:"decide-only,false,answer with a decision but do not rewrite the command; the harness then runs it unconfined and nothing is enforced"`
 }
@@ -205,11 +204,7 @@ func wrapPrefix(self string, fl *hookFlags, quoted bool) string {
 		}
 		return s
 	}
-	parts := []string{quote(self), "run", "--config=" + quote(fl.Config)}
-	if fl.Bound != "" {
-		parts = append(parts, "--bound="+quote(fl.Bound))
-	}
-	parts = append(parts, "--shell", "--", "")
+	parts := []string{quote(self), "run", "--config=" + quote(fl.Config), "--shell", "--", ""}
 	return strings.Join(parts, " ")
 }
 
@@ -229,7 +224,7 @@ func alreadyWrapped(self string, fl *hookFlags, command string) bool {
 		_, ok := shellUnquote(rest)
 		return ok
 	}
-	if isShellSafeToken(self) && isShellSafeToken(fl.Config) && (fl.Bound == "" || isShellSafeToken(fl.Bound)) {
+	if isShellSafeToken(self) && isShellSafeToken(fl.Config) {
 		if rest, ok := strings.CutPrefix(command, wrapPrefix(self, fl, false)); ok {
 			_, ok := shellUnquote(rest)
 			return ok
@@ -283,13 +278,8 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 	if err != nil {
 		return nil, err
 	}
-	absBound, err := absConfigList(fl.Bound)
-	if err != nil {
-		return nil, fmt.Errorf("bound: %w", err)
-	}
 	resolvedFlags := &hookFlags{
 		Config: absConfig,
-		Bound:  absBound,
 		Self:   fl.Self,
 		Decide: fl.Decide,
 	}
@@ -297,16 +287,16 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 		return nil, nil
 	}
 
-	// The decision is made against the command line as the agent wrote it,
-	// which is also what the rewritten command will be matched against when
-	// it reaches the run subcommand, so the two cannot disagree.
-	run := &runFlags{Config: resolvedFlags.Config, Bound: resolvedFlags.Bound, Shell: true, Loader: true}
-	dec, err := decisionFor(ctx, run, []string{c.command})
+	// Decided with the same flags the rewritten command will reach the run
+	// subcommand with, so that this answer and what the kernel is eventually
+	// told cannot disagree.
+	run := &runFlags{Config: resolvedFlags.Config, Shell: true}
+	_, dec, err := evaluate(ctx, run, []string{c.command})
 	if err != nil {
 		// Every failure denies, whether it is the configuration refusing the
-		// command (policy.ErrNotAllowed, policy.ErrCannotExec) or the
-		// configuration failing to compile at all: the alternative is running
-		// unconfined because the policy could not be worked out.
+		// command (cmdperms.ErrNotAllowed) or the configuration failing to
+		// compile at all: the alternative is running unconfined because the
+		// policy could not be worked out.
 		return reply(c, false, err.Error(), "")
 	}
 
