@@ -10,29 +10,28 @@ notes to the macOS keychain.
 ## Constants
 ### AccessibleDefault, AccessibleWhenUnlocked, AccessibleAfterFirstUnlock, AccessibleAlways, AccessibleWhenPasscodeSetThisDeviceOnly, AccessibleWhenUnlockedThisDeviceOnly, AccessibleAfterFirstUnlockThisDeviceOnly, AccessibleAccessibleAlwaysThisDeviceOnly
 ```go
-AccessibleDefault = Accessibility(keychain.AccessibleDefault)
-AccessibleWhenUnlocked = Accessibility(keychain.AccessibleWhenUnlocked)
-AccessibleAfterFirstUnlock = Accessibility(keychain.AccessibleAfterFirstUnlock)
-AccessibleAlways = Accessibility(keychain.AccessibleAlways)
-AccessibleWhenPasscodeSetThisDeviceOnly = Accessibility(keychain.AccessibleWhenPasscodeSetThisDeviceOnly)
-AccessibleWhenUnlockedThisDeviceOnly = Accessibility(keychain.AccessibleWhenUnlockedThisDeviceOnly)
-AccessibleAfterFirstUnlockThisDeviceOnly = Accessibility(keychain.AccessibleAfterFirstUnlockThisDeviceOnly)
-AccessibleAccessibleAlwaysThisDeviceOnly = Accessibility(keychain.AccessibleAccessibleAlwaysThisDeviceOnly)
-
+const (
+	AccessibleDefault                        = Accessibility(keychain.AccessibleDefault)
+	AccessibleWhenUnlocked                   = Accessibility(keychain.AccessibleWhenUnlocked)
+	AccessibleAfterFirstUnlock               = Accessibility(keychain.AccessibleAfterFirstUnlock)
+	AccessibleAlways                         = Accessibility(keychain.AccessibleAlways)
+	AccessibleWhenPasscodeSetThisDeviceOnly  = Accessibility(keychain.AccessibleWhenPasscodeSetThisDeviceOnly)
+	AccessibleWhenUnlockedThisDeviceOnly     = Accessibility(keychain.AccessibleWhenUnlockedThisDeviceOnly)
+	AccessibleAfterFirstUnlockThisDeviceOnly = Accessibility(keychain.AccessibleAfterFirstUnlockThisDeviceOnly)
+	AccessibleAccessibleAlwaysThisDeviceOnly = Accessibility(keychain.AccessibleAccessibleAlwaysThisDeviceOnly)
+)
 ```
 
 ### MaxRegexpLength
 ```go
-MaxRegexpLength = 2048
-
+const MaxRegexpLength = 2048
 ```
 MaxRegexpLength is the maximum allowed length in bytes for a regular
 expression pattern in a FilterSpec.
 
 ### SecureNoteDescription
 ```go
-SecureNoteDescription = "secure note"
-
+const SecureNoteDescription = "secure note"
 ```
 SecureNoteDescription is the description attribute used by WriteSecureNote
 for the items that it creates. Secure notes created by the macOS Keychain
@@ -394,24 +393,25 @@ used, only when reading, to specify all keychains.
 ### Constants
 ### KeychainFileBased, KeychainDataProtectionLocal, KeychainICloud, KeychainAll
 ```go
-// KeychainFileBased represents the file-based keychain.
-// This is the legacy, local only, file based keychain.
-KeychainFileBased Type = iota
-// KeychainDataProtectionLocal represents the data protection
-// keychain which is local, but integrated with the system's secure
-// enclave. Applications that use must be signed and have
-// appropriate entitlements.
-KeychainDataProtectionLocal
-// KeychainICloud represents the iCloud keychain that can be synced
-// across devices.
-// Applications that use must be signed and have appropriate
-// entitlements.
-KeychainICloud
-// KeychainAll represents any keychain type, it can only be used for
-// reading and indicates that all keychains will be searched for
-// the requested item.
-KeychainAll
-
+const (
+	// KeychainFileBased represents the file-based keychain.
+	// This is the legacy, local only, file based keychain.
+	KeychainFileBased Type = iota
+	// KeychainDataProtectionLocal represents the data protection
+	// keychain which is local, but integrated with the system's secure
+	// enclave. Applications that use must be signed and have
+	// appropriate entitlements.
+	KeychainDataProtectionLocal
+	// KeychainICloud represents the iCloud keychain that can be synced
+	// across devices.
+	// Applications that use must be signed and have appropriate
+	// entitlements.
+	KeychainICloud
+	// KeychainAll represents any keychain type, it can only be used for
+	// reading and indicates that all keychains will be searched for
+	// the requested item.
+	KeychainAll
+)
 ```
 
 

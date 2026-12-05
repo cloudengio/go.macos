@@ -8,16 +8,19 @@ import cloudeng.io/macos/keychain/plugin
 ## Constants
 ### DefaultPluginBinary, DefaultKeyChainAppBundle, DefaultKeyChainPluginBundle
 ```go
-// DefaultPluginBinary is the default name of the plugin binary.
-DefaultPluginBinary = "cloudeng-keychain-plugin"
-// DefaultKeyChainAppBundle is the default app bundle path for the keychain
-// command that has the keychain plugin nested inside it.
-DefaultKeyChainAppBundle = "cloudeng-keychain.app"
-// DefaultKeyChainPluginBundle is the default app bundle path for the keychain
-// plugin binary. This is used when the plugin is not nested inside the host
-// app bundle.
-DefaultKeyChainPluginBundle = "cloudeng-keychain-plugin.app"
+const (
+	// DefaultPluginBinary is the default name of the plugin binary.
+	DefaultPluginBinary = "cloudeng-keychain-plugin"
 
+	// DefaultKeyChainAppBundle is the default app bundle path for the keychain
+	// command that has the keychain plugin nested inside it.
+	DefaultKeyChainAppBundle = "cloudeng-keychain.app"
+
+	// DefaultKeyChainPluginBundle is the default app bundle path for the keychain
+	// plugin binary. This is used when the plugin is not nested inside the host
+	// app bundle.
+	DefaultKeyChainPluginBundle = "cloudeng-keychain-plugin.app"
+)
 ```
 
 
@@ -238,18 +241,21 @@ operation whenever all of its parameters happened to be empty.
 ### Constants
 ### OpAccess, OpQuery, OpSetProperties
 ```go
-// OpAccess reads or writes the contents of the item named by the
-// request's keyname, as determined by Request.Write. It is the zero
-// value, so a request that names no operation, including one from a
-// client that predates Op, asks for this.
-OpAccess Op = ""
-// OpQuery searches for the items whose attributes match a filter and
-// returns those attributes.
-OpQuery Op = "query"
-// OpSetProperties changes the attributes of the item named by the
-// request's keyname.
-OpSetProperties Op = "set-properties"
+const (
+	// OpAccess reads or writes the contents of the item named by the
+	// request's keyname, as determined by Request.Write. It is the zero
+	// value, so a request that names no operation, including one from a
+	// client that predates Op, asks for this.
+	OpAccess Op = ""
 
+	// OpQuery searches for the items whose attributes match a filter and
+	// returns those attributes.
+	OpQuery Op = "query"
+
+	// OpSetProperties changes the attributes of the item named by the
+	// request's keyname.
+	OpSetProperties Op = "set-properties"
+)
 ```
 
 

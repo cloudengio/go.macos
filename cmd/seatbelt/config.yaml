@@ -1,0 +1,18 @@
+permissions:
+  read_tmp:
+    - read_glob("/tmp/**")
+
+deny:
+  - match: '^/bin/ls.*\s+-R.*$'
+
+allow:
+  - match: "^/bin/ls"
+    name: "ls"
+    permissions:
+      - use("read_tmp")
+      - '!read_glob("/tmp/x")'
+
+  - match: "^/bin/bash"
+    permissions:
+      - use("read_tmp")
+      - action('^/bin/ls')
