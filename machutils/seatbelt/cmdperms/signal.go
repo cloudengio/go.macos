@@ -51,23 +51,38 @@ func (p *signalPermission) String() string {
 	return expr(permissions.FuncSignal, []string{p.target.String()})
 }
 
-// Match reports whether req is a signal the rules this permission renders
-// permit.
-//
-// As with [netPermission.Match] it answers for the rules rather than for the
-// target as written, and the two differ in one case: a signal to the process
-// itself is permitted by every profile, so it is reported as permitted even
-// where the target does not name it. Answering by target would report a
-// restriction no profile carries.
-func (p *signalPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.SignalRequest)
-	if !ok {
-		return false, "", nil
+// Args validates and records the signal target.
+func (p *signalPermission) Args(args ...string) error {
+	if err := requireArgs(permissions.FuncSignal, args); err != nil {
+		return err
 	}
-	if r.Target == permissions.ToSelf || p.target.Matches(r) {
-		return true, p.String(), nil
+	if len(args) != 1 {
+		return fmt.Errorf("%v: expected exactly one target, got %v",
+			permissions.FuncSignal, len(args))
 	}
-	return false, "", nil
+	target, err := permissions.ParseSignalTarget(args[0])
+	if err != nil {
+		return fmt.Errorf("%v: %w", permissions.FuncSignal, err)
+	}
+	var rendered sbpl.SignalTarget
+	switch target {
+	case permissions.SignalNone:
+		rendered = sbpl.SignalNone
+	case permissions.SignalSelf:
+		rendered = sbpl.SignalSelf
+	case permissions.SignalProcessGroup:
+		rendered = sbpl.SignalProcessGroup
+	case permissions.SignalOthers, permissions.SignalAny:
+		rendered = sbpl.SignalAll
+	default:
+		// Unreachable while ParseSignalTarget and the constants agree; here so
+		// that a target added upstream fails loudly rather than rendering as
+		// SignalNone, which would grant nothing and say nothing.
+		return fmt.Errorf("%v: %w: %v", permissions.FuncSignal, ErrCannotEnforce, target)
+	}
+	p.target = target
+	p.sbpl = rendered
+	return nil
 }
 
 // Allow renders the signal rule.
@@ -84,39 +99,7 @@ func (p *signalPermission) Deny() (string, error) {
 	return "", fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-// newSignal compiles signal, which takes exactly one target. More than one is
-// refused rather than combined: the targets form a lattice, so every
-// combination is already another target, and accepting a list would invite a
-// pair that means something other than the sum of its parts. Several
-// expressions may still be written, and compose the way rules always do.
-func newSignal(_ context.Context, args ...any) (*signalPermission, error) {
-	raw, err := stringArgs(permissions.FuncSignal, args)
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) != 1 {
-		return nil, fmt.Errorf("%v: expected exactly one target, got %v",
-			permissions.FuncSignal, len(raw))
-	}
-	target, err := permissions.ParseSignalTarget(raw[0])
-	if err != nil {
-		return nil, fmt.Errorf("%v: %w", permissions.FuncSignal, err)
-	}
-	var rendered sbpl.SignalTarget
-	switch target {
-	case permissions.SignalNone:
-		rendered = sbpl.SignalNone
-	case permissions.SignalSelf:
-		rendered = sbpl.SignalSelf
-	case permissions.SignalProcessGroup:
-		rendered = sbpl.SignalProcessGroup
-	case permissions.SignalOthers, permissions.SignalAny:
-		rendered = sbpl.SignalAll
-	default:
-		// Unreachable while ParseSignalTarget and the constants agree; here so
-		// that a target added upstream fails loudly rather than rendering as
-		// SignalNone, which would grant nothing and say nothing.
-		return nil, fmt.Errorf("%v: %w: %v", permissions.FuncSignal, ErrCannotEnforce, target)
-	}
-	return &signalPermission{target: target, sbpl: rendered}, nil
+// newSignal constructs a signalPermission.
+func newSignal(_ context.Context, _ ...any) (*signalPermission, error) {
+	return &signalPermission{}, nil
 }

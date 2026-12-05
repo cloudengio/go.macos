@@ -71,6 +71,7 @@ permissions:
     # locates it.
     - read_glob('/private/var/select/**', '/bin/**', '/usr/bin/**')
     - process('fork', 'stdio')
+    - env_new()
     - env_allow('^PATH$', '^HOME$')
 
 deny:
@@ -116,7 +117,7 @@ func TestRun(t *testing.T) {
 			`cat %v/credentials >/dev/null 2>&1 || echo blocked-credentials`,
 		writable, dir, dir)
 
-	stdout, stderr, err := run(t, "run", "--config="+config, "--", "/bin/sh", "-c", marker+" "+script)
+	stdout, stderr, err := run(t, "--config="+config, "run", "--", "/bin/sh", "-c", marker+" "+script)
 	if err != nil {
 		t.Fatalf("%v (stderr: %v)", err, stderr)
 	}
@@ -138,16 +139,16 @@ func TestRunRefusals(t *testing.T) {
 		want string
 	}{
 		{"a command line matched by a deny action",
-			[]string{"run", "--config=" + config, "--", "/bin/sh", "-c", "git push origin"},
+			[]string{"--config=" + config, "run", "--", "/bin/sh", "-c", "git push origin"},
 			`denied by action "no-push"`},
 		{"a command line no action matches",
-			[]string{"run", "--config=" + config, "--", "/bin/sh", "-c", "curl https://example.com"},
+			[]string{"--config=" + config, "run", "--", "/bin/sh", "-c", "curl https://example.com"},
 			"no matching allow action"},
 		{"no configuration at all",
 			[]string{"run", "--", "/bin/sh", "-c", "build echo hi"},
 			"no configuration file"},
 		{"a configuration that does not exist",
-			[]string{"run", "--config=/nonexistent.yaml", "--", "/bin/sh", "-c", "build echo hi"},
+			[]string{"--config=/nonexistent.yaml", "run", "--", "/bin/sh", "-c", "build echo hi"},
 			"not found in any of"},
 	} {
 		stdout, stderr, err := run(t, tc.args...)
@@ -186,7 +187,7 @@ allow:
 	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err := run(t, "run", "--config="+config, "--", "/bin/sh", "-c", "build echo hi")
+	stdout, stderr, err := run(t, "--config="+config, "run", "--", "/bin/sh", "-c", "build echo hi")
 	if err == nil {
 		t.Fatalf("expected a failure, got stdout %q", stdout)
 	}
@@ -202,7 +203,7 @@ allow:
 // printed without running it, together with the configuration it came from.
 func TestProfile(t *testing.T) {
 	_, writable, config := workspace(t)
-	stdout, stderr, err := run(t, "profile", "--config="+config, "--", "/bin/sh", "-c", marker+" echo hi")
+	stdout, stderr, err := run(t, "--config="+config, "profile", "--", "/bin/sh", "-c", marker+" echo hi")
 	if err != nil {
 		t.Fatalf("%v (stderr: %v)", err, stderr)
 	}
@@ -231,7 +232,7 @@ func hookReply(t *testing.T, config string, payload any, args ...string) string 
 		t.Fatal(err)
 	}
 	//nolint:gosec // G204: the binary is the one this test built and the arguments are its own.
-	cmd := exec.Command(binary, append([]string{"hook", "--config=" + config,
+	cmd := exec.Command(binary, append([]string{"--config=" + config, "hook",
 		"--self=" + binary}, args...)...)
 	cmd.Stdin = bytes.NewReader(encoded)
 	var out, errOut bytes.Buffer
@@ -290,7 +291,7 @@ func TestHookClaudeCode(t *testing.T) {
 		t.Errorf("got reason %q, want it to name the action", got.PermissionDecisionReason)
 	}
 	rewritten := got.UpdatedInput["command"]
-	for _, want := range []string{binary, " run ", "--config=", "-- /bin/sh -c", "'" + marker + " echo hi'"} {
+	for _, want := range []string{binary, "--config=", " run ", "-- /bin/sh -c", "'" + marker + " echo hi'"} {
 		if !strings.Contains(rewritten, want) {
 			t.Errorf("got %q, want it to contain %q", rewritten, want)
 		}
@@ -431,9 +432,9 @@ func TestHookAbstains(t *testing.T) {
 			},
 		}},
 		{"a command already rewritten by this hook",
-			claudePayload(binary + " run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi'")},
+			claudePayload(binary + " --config=" + config + " run -- /bin/sh -c '" + marker + " echo hi'")},
 		{"a quoted command already rewritten by this hook",
-			claudePayload("'" + binary + "' run --config='" + config + "' -- /bin/sh -c '" + marker + " echo '\\''hi'\\'''")},
+			claudePayload("'" + binary + "' --config='" + config + "' run -- /bin/sh -c '" + marker + " echo '\\''hi'\\'''")},
 	} {
 		if got := hookReply(t, config, tc.payload, "--self="+binary); got != "" {
 			t.Errorf("%v: got %q, want no answer at all", tc.name, got)
@@ -447,11 +448,11 @@ func TestHookAbstains(t *testing.T) {
 		command string
 	}{
 		{"a wrapped command naming a different config",
-			binary + " run --config=/tmp/other.yaml -- /bin/sh -c '" + marker + " echo hi'"},
+			binary + " --config=/tmp/other.yaml run -- /bin/sh -c '" + marker + " echo hi'"},
 		{"a wrapped command with trailing shell operators",
-			binary + " run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi' && echo pwned"},
+			binary + " --config=" + config + " run -- /bin/sh -c '" + marker + " echo hi' && echo pwned"},
 		{"a command sharing only a binary path prefix",
-			binary + "-evil run --config=" + config + " -- /bin/sh -c '" + marker + " echo hi'"},
+			binary + "-evil --config=" + config + " run -- /bin/sh -c '" + marker + " echo hi'"},
 	} {
 		var reply struct {
 			HookSpecificOutput struct {
@@ -487,8 +488,7 @@ allow:
 	// Direct invocation of a binary (no shell) with comma-separated configs. The second
 	// file adds an action the first does not have, which is what reading them
 	// in order is for.
-	stdout, stderr, err := run(t, "profile",
-		"--config="+config+","+extra,
+	stdout, stderr, err := run(t, "--config="+config+","+extra, "profile",
 		"/bin/echo", "hi")
 	if err != nil {
 		t.Fatalf("%v (stderr: %s)", err, stderr)
@@ -519,7 +519,7 @@ allow:
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stdout, stderr, err = run(t, "profile", "--config="+jsonCfg, "/bin/echo", "hi")
+	stdout, stderr, err = run(t, "--config="+jsonCfg, "profile", "/bin/echo", "hi")
 	if err != nil {
 		t.Fatalf("JSON config: %v (stderr: %s)", err, stderr)
 	}
@@ -569,6 +569,7 @@ allow:
     permissions:
       - exec_glob('/bin/sh', '/bin/bash')
       - process('fork', 'stdio')
+      - env_new()
       - env_allow('^PATH$')
       - write_glob('%v/**')
 `, dir)
@@ -621,19 +622,20 @@ allow:
 		t.Fatal(err)
 	}
 
-	stdout, stderr, err := run(t, "profile",
-		"--config="+cfg,
+	stdout, stderr, err := run(t, "--config="+cfg, "profile",
 		"--read=./**",
 		"--read=*.go",
 		"--write=out/**",
+		"--exec=bin/*",
 		"--", "/bin/ls")
 	if err != nil {
-		t.Fatalf("profile with --read/--write: %v (stderr: %s)", err, stderr)
+		t.Fatalf("profile with --read/--write/--exec: %v (stderr: %s)", err, stderr)
 	}
 	for _, want := range []string{
 		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s(/[^/]*)*$")`, resolvedDir),
-		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s/[^/]*\.go$")`, resolvedDir),
+		fmt.Sprintf(`(regex #"^%s/[^/]*\.go$")`, resolvedDir),
 		fmt.Sprintf(`(allow file-write* (regex #"^%s/out(/[^/]*)*$")`, resolvedDir),
+		fmt.Sprintf(`(allow process-exec (regex #"^%s/bin/[^/]*$")`, resolvedDir),
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("missing %q in profile:\n%s", want, stdout)
@@ -641,8 +643,11 @@ allow:
 	}
 
 	for _, bad := range []string{"", "a/**/b"} {
-		if _, _, err := run(t, "profile", "--config="+cfg, "--read="+bad, "--", "/bin/ls"); err == nil {
+		if _, _, err := run(t, "--config="+cfg, "profile", "--read="+bad, "--", "/bin/ls"); err == nil {
 			t.Errorf("expected error for invalid --read=%q", bad)
+		}
+		if _, _, err := run(t, "--config="+cfg, "profile", "--exec="+bad, "--", "/bin/ls"); err == nil {
+			t.Errorf("expected error for invalid --exec=%q", bad)
 		}
 	}
 }

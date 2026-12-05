@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"os"
 
+	"cloudeng.io/cmdutil/cmdconfig"
+	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/cmdutil/subcmd"
 	"cloudeng.io/macos/cmd/seatbelt/internal/helper"
 )
@@ -79,14 +81,31 @@ commands:
       - <arguments>...
 `
 
+type globalFlags struct {
+	Config cmdconfig.FilesFlag `subcmd:"config,config.yaml,configuration files as a comma separated list; a name without a directory is looked for on the configuration search path and a .json or .env suffix says what a file is. Naming any file replaces the default rather than adding to it"`
+}
+
 func cli() *subcmd.CommandSetYAML {
 	cmd, err := subcmd.FromYAML([]byte(cmdSpec))
 	if err != nil {
 		panic(fmt.Errorf("failed to parse the command spec: %w", err))
 	}
+	var globals globalFlags
+	fs := subcmd.NewFlagSet().MustRegisterFlagStruct(&globals, nil, nil)
+	cmd.WithGlobalFlags(fs)
+
+	cfgHook := cmdconfig.ConfigHook[permissions.Config]{
+		Files:    &globals.Config,
+		Spec:     cmdconfig.Spec{Path: cmdconfig.SearchPath(appDir)},
+		Required: true,
+	}
+
 	cmd.Set("run").MustRunner(runCmd, &runFlags{})
+	cmd.Set("run").MustAppendPreHooks(cfgHook.Run)
 	cmd.Set("hook").MustRunner(hookCmd, &hookFlags{})
+	cmd.Set("hook").MustAppendPreHooks(cfgHook.Run)
 	cmd.Set("profile").MustRunner(profileCmd, &runFlags{})
+	cmd.Set("profile").MustAppendPreHooks(cfgHook.Run)
 	cmd.Set("install").MustRunner(installCmd, &installFlags{})
 	cmd.Set("helper").MustRunner(helperCmd, &helper.Flags{})
 	return cmd

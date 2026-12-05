@@ -23,7 +23,7 @@ type actionTableKey struct{}
 type actionPermission struct {
 	raw          []string
 	execPatterns []string
-	matchers     []*regexp.Regexp
+	table        map[string][]string
 }
 
 // Kind returns [permissions.KindAction].
@@ -32,33 +32,43 @@ func (*actionPermission) Kind() string { return permissions.KindAction }
 // String renders the permission as the expression it was written as.
 func (p *actionPermission) String() string { return expr(permissions.FuncAction, p.raw) }
 
-// Match reports whether req.Name or strings.Join(req.Argv, " ") matches any
-// configured pattern or resolved child executable pattern.
-func (p *actionPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.ActionRequest)
-	if !ok {
-		return false, "", nil
+// Args validates and records the action patterns and resolves any named child
+// action executable patterns from the compile-time action table.
+func (p *actionPermission) Args(args ...string) error {
+	if err := requireArgs(permissions.FuncAction, args); err != nil {
+		return err
 	}
-	if r.Name != "" {
-		if pat, matched := matchAnyRegexp(p.matchers, r.Name); matched {
-			return true, pat, nil
+	var execPatterns []string
+	for _, pat := range args {
+		if pat == "" {
+			return fmt.Errorf("%s: empty regex", permissions.FuncAction)
 		}
-	}
-	if len(r.Argv) > 0 {
-		if pat, matched := matchAnyRegexp(p.matchers, strings.Join(r.Argv, " ")); matched {
-			return true, pat, nil
+		if _, err := regexp.Compile(pat); err != nil {
+			return fmt.Errorf("%s: invalid regex %q: %w", permissions.FuncAction, pat, err)
 		}
-	}
-	return false, "", nil
-}
-
-func matchAnyRegexp(res []*regexp.Regexp, s string) (string, bool) {
-	for _, re := range res {
-		if re.MatchString(s) {
-			return re.String(), true
+		if resolved, ok := p.table[pat]; ok {
+			for _, ep := range resolved {
+				if _, err := regexp.Compile(ep); err != nil {
+					return fmt.Errorf("%s: invalid resolved regex %q: %w", permissions.FuncAction, ep, err)
+				}
+				execPatterns = append(execPatterns, ep)
+			}
+			continue
 		}
+		if !isExecutableOnlyRegex(pat) {
+			return fmt.Errorf("%s: %w: %q must name an allow action with identical permissions or an executable-only absolute path regex",
+				permissions.FuncAction, ErrCannotEnforce, pat)
+		}
+		execPatterns = append(execPatterns, pat)
 	}
-	return "", false
+	slices.Sort(execPatterns)
+	execPatterns = slices.Compact(execPatterns)
+	if _, err := sbpl.DenyExecRegex(execPatterns...); err != nil {
+		return fmt.Errorf("%s: %w", permissions.FuncAction, err)
+	}
+	p.raw = append([]string(nil), args...)
+	p.execPatterns = execPatterns
+	return nil
 }
 
 // Allow renders the SBPL rules permitting child spawning and execution of the
@@ -73,50 +83,9 @@ func (p *actionPermission) Deny() (string, error) {
 	return sbpl.DenyExecRegex(p.execPatterns...)
 }
 
-func newAction(ctx context.Context, args ...any) (*actionPermission, error) {
-	raw, err := stringArgs(permissions.FuncAction, args)
-	if err != nil {
-		return nil, err
-	}
+func newAction(ctx context.Context, _ ...any) (*actionPermission, error) {
 	table, _ := ctx.Value(actionTableKey{}).(map[string][]string)
-	var execPatterns []string
-	var matchers []*regexp.Regexp
-	for _, pat := range raw {
-		if pat == "" {
-			return nil, fmt.Errorf("%s: empty regex", permissions.FuncAction)
-		}
-		re, err := regexp.Compile(pat)
-		if err != nil {
-			return nil, fmt.Errorf("%s: invalid regex %q: %w", permissions.FuncAction, pat, err)
-		}
-		matchers = append(matchers, re)
-		if resolved, ok := table[pat]; ok {
-			for _, ep := range resolved {
-				epRe, err := regexp.Compile(ep)
-				if err != nil {
-					return nil, fmt.Errorf("%s: invalid resolved regex %q: %w", permissions.FuncAction, ep, err)
-				}
-				execPatterns = append(execPatterns, ep)
-				matchers = append(matchers, epRe)
-			}
-			continue
-		}
-		if !isExecutableOnlyRegex(pat) {
-			return nil, fmt.Errorf("%s: %w: %q must name an allow action with identical permissions or an executable-only absolute path regex",
-				permissions.FuncAction, ErrCannotEnforce, pat)
-		}
-		execPatterns = append(execPatterns, pat)
-	}
-	slices.Sort(execPatterns)
-	execPatterns = slices.Compact(execPatterns)
-	if _, err := sbpl.DenyExecRegex(execPatterns...); err != nil {
-		return nil, fmt.Errorf("%s: %w", permissions.FuncAction, err)
-	}
-	return &actionPermission{
-		raw:          raw,
-		execPatterns: execPatterns,
-		matchers:     matchers,
-	}, nil
+	return &actionPermission{table: table}, nil
 }
 
 // prepareConfig clones cfg, exposes named allow actions for use('action-name'),
@@ -262,10 +231,6 @@ func matchingAllowActions(allow []permissions.ActionSpec, re *regexp.Regexp) []i
 	for j, child := range allow {
 		if child.Name != "" && re.MatchString(child.Name) {
 			matched = append(matched, j)
-			continue
-		}
-		if m, ok := execPatternFromMatch(child.Match); ok && re.MatchString(m) {
-			matched = append(matched, j)
 		}
 	}
 	return matched
@@ -326,9 +291,7 @@ func resolveDirectExecPattern(deny []permissions.ActionSpec, re *regexp.Regexp, 
 	}
 	for _, d := range deny {
 		if (d.Name != "" && re.MatchString(d.Name)) ||
-			d.Match.Command == pat || d.Match.Program == pat ||
-			(d.Match.Command != "" && re.MatchString(d.Match.Command)) ||
-			(d.Match.Program != "" && re.MatchString(d.Match.Program)) {
+			d.Match.Command == pat || d.Match.Program == pat {
 			return nil, fmt.Errorf("%s: %w: %q conflicts with deny action %q",
 				permissions.FuncAction, ErrCannotEnforce, pat, d.NameOrMatch())
 		}
@@ -371,7 +334,7 @@ func execPatternFromMatch(m permissions.ActionMatch) (string, bool) {
 }
 
 func isExecutableOnlyRegex(pat string) bool {
-	if !strings.HasPrefix(pat, "^/") {
+	if !strings.HasPrefix(pat, "^/") && !strings.HasPrefix(pat, "/") {
 		return false
 	}
 	for i := 0; i < len(pat); i++ {

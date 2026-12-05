@@ -7,9 +7,7 @@ package cmdperms
 import (
 	"context"
 	"fmt"
-	"slices"
 
-	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
@@ -22,17 +20,8 @@ import (
 // ignored everywhere else if it were essential.
 const FuncMachLookup = "mach_lookup"
 
-// KindMach is the kind of request a Mach lookup permission answers. A
-// permission is only ever evaluated against a request of its own kind, so the
-// kind is what keeps a rule about one dimension from answering a question
-// about another.
+// KindMach is the kind of a Mach lookup permission.
 const KindMach = "seatbelt.mach-lookup"
-
-// MachRequest asks whether the Mach service Name may be looked up.
-type MachRequest struct{ Name string }
-
-// Kind returns KindMach.
-func (MachRequest) Kind() string { return KindMach }
 
 // machPermission is the compiled form of mach_lookup.
 type machPermission struct{ names []string }
@@ -43,13 +32,18 @@ func (*machPermission) Kind() string { return KindMach }
 // String renders the permission as the expression it was written as.
 func (p *machPermission) String() string { return expr(FuncMachLookup, p.names) }
 
-// Match reports whether req names one of the permitted services.
-func (p *machPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(MachRequest)
-	if !ok || !slices.Contains(p.names, r.Name) {
-		return false, "", nil
+// Args validates and records the Mach service names.
+func (p *machPermission) Args(args ...string) error {
+	if err := requireArgs(FuncMachLookup, args); err != nil {
+		return err
 	}
-	return true, p.String(), nil
+	// Rendered once here so that a name the sbpl package will not accept is a
+	// configuration error rather than a failure to render the policy later.
+	if _, err := sbpl.MachLookup(args...); err != nil {
+		return fmt.Errorf("%v: %w", FuncMachLookup, err)
+	}
+	p.names = append([]string(nil), args...)
+	return nil
 }
 
 // Allow renders the lookup rule.
@@ -64,15 +58,6 @@ func (p *machPermission) Deny() (string, error) {
 	return "", fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-func newMachLookup(_ context.Context, args ...any) (*machPermission, error) {
-	names, err := stringArgs(FuncMachLookup, args)
-	if err != nil {
-		return nil, err
-	}
-	// Rendered once here so that a name the sbpl package will not accept is a
-	// configuration error rather than a failure to render the policy later.
-	if _, err := sbpl.MachLookup(names...); err != nil {
-		return nil, fmt.Errorf("%v: %w", FuncMachLookup, err)
-	}
-	return &machPermission{names: names}, nil
+func newMachLookup(_ context.Context, _ ...any) (*machPermission, error) {
+	return &machPermission{}, nil
 }

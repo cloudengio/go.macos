@@ -19,7 +19,7 @@
 //
 //	cfg, err := permissions.ParseYAMLFiles(ctx, files)
 //	m, err := seatbelt.Compile(ctx, cfg)
-//	err = m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+//	err = m.Run(ctx, cmd)
 //
 // # What the kernel imposes on the design
 //

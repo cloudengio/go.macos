@@ -27,6 +27,7 @@ allow:
       - "read_glob('/private/tmp/notes/**')"
       - "!read_glob('/private/tmp/notes/.secret')"
       - "process('runtime', 'stdio')"
+      - "env_new()"
       - "env_allow('^PATH$')"
 `
 
@@ -54,8 +55,7 @@ func TestCompile(t *testing.T) {
 
 func TestEval(t *testing.T) {
 	m := compileMatcher(t, matcherSpec)
-	profile, dec, err := m.Eval(context.Background(),
-		permissions.ActionRequest{Argv: []string{"/bin/cat", "notes.txt"}})
+	profile, dec, err := m.Eval(context.Background(), "/bin/cat", "notes.txt")
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
@@ -98,16 +98,14 @@ func TestEvalRefusals(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
-		req  permissions.Request
+		argv []string
 		want error
 	}{
-		{"denied action", permissions.ActionRequest{Argv: []string{"/bin/sh", "-c", "x"}}, cmdperms.ErrNotAllowed},
-		{"unmatched action", permissions.ActionRequest{Argv: []string{"/usr/bin/git", "push"}}, cmdperms.ErrNotAllowed},
-		{"no command", permissions.ActionRequest{}, cmdperms.ErrNoCommand},
-		{"wrong request kind", permissions.EnvRequest{Name: "PATH"}, cmdperms.ErrUnsupportedRequest},
-		{"file request", permissions.FileRequest{Op: permissions.KindFileRead, Path: "/x"}, cmdperms.ErrUnsupportedRequest},
+		{"denied action", []string{"/bin/sh", "-c", "x"}, cmdperms.ErrNotAllowed},
+		{"unmatched action", []string{"/usr/bin/git", "push"}, cmdperms.ErrNotAllowed},
+		{"no command", nil, cmdperms.ErrNoCommand},
 	} {
-		profile, _, err := m.Eval(ctx, tc.req)
+		profile, _, err := m.Eval(ctx, tc.argv...)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%v: got %v, want %v", tc.name, err, tc.want)
 		}

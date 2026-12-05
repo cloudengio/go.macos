@@ -42,17 +42,16 @@ func Compile(ctx context.Context, cfg *permissions.Config) (*Matcher, error) {
 	return &Matcher{Policy: policy}, nil
 }
 
-// Eval returns the SBPL req should run under, and the decision that produced
+// Eval returns the SBPL argv should run under, and the decision that produced
 // it. It is [cmdperms.Eval] against this process's own environment, which the
 // configuration's environment filters are applied to.
 //
-// See cmdperms.Eval for which requests can be evaluated and what is returned
-// for one the configuration denies.
-func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, *permissions.Decision, error) {
-	return cmdperms.Eval(ctx, m.Policy, req, os.Environ())
+// See cmdperms.Eval for what is returned for a command the configuration denies.
+func (m *Matcher) Eval(ctx context.Context, argv ...string) (string, *permissions.Decision, error) {
+	return cmdperms.Eval(ctx, m.Policy, argv, os.Environ())
 }
 
-// Exec applies what Eval decides for req and replaces this process with the
+// Exec applies what Eval decides for argv and replaces this process with the
 // command. It returns only on failure.
 //
 // A profile is applied once per process and cannot be replaced, so attaching a
@@ -60,15 +59,15 @@ func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, *p
 // is the entry point of a helper binary rather than something a long-lived
 // process calls. [Matcher.Run] is the form for a process that wants to stay
 // alive and run the command as a child.
-func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error {
-	profile, dec, err := m.Eval(ctx, req)
+func (m *Matcher) Exec(ctx context.Context, argv ...string) error {
+	profile, dec, err := m.Eval(ctx, argv...)
 	if err != nil {
 		return err
 	}
 	return sbexec.Exec(profile, dec.Argv(), dec.Env())
 }
 
-// Run runs req as a child of this process under what Eval decides for it,
+// Run runs cmd as a child of this process under what Eval decides for it,
 // returning what [os/exec.Cmd.Run] returns. Unlike [Matcher.Exec] it leaves
 // the caller running, so one process can run many commands under policies of
 // their own.
@@ -82,7 +81,7 @@ func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error {
 //
 //	cmd := exec.Command(argv[0], argv[1:]...)
 //	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-//	err := m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+//	err := m.Run(ctx, cmd)
 //
 // Path, Args and Env are taken from the decision rather than from cmd,
 // because those three are what the configuration decided and using the
@@ -90,13 +89,17 @@ func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error {
 // [ErrEnvNotFromPolicy] rather than having it replaced silently, since one
 // file governs both the kernel policy and the environment and a caller who
 // set Env meant something by it.
-func (m *Matcher) Run(ctx context.Context, req permissions.Request, cmd *exec.Cmd) error {
-	profile, dec, err := m.Eval(ctx, req)
-	if err != nil {
-		return err
-	}
+func (m *Matcher) Run(ctx context.Context, cmd *exec.Cmd) error {
 	if cmd.Env != nil {
 		return ErrEnvNotFromPolicy
+	}
+	args := cmd.Args
+	if len(args) == 0 && cmd.Path != "" {
+		args = []string{cmd.Path}
+	}
+	profile, dec, err := m.Eval(ctx, args...)
+	if err != nil {
+		return err
 	}
 	argv := dec.Argv()
 	cmd.Path, cmd.Args, cmd.Env = argv[0], argv, dec.Env()

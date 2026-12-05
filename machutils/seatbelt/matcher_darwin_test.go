@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/macos/machutils/seatbelt"
 )
 
@@ -53,8 +52,7 @@ allow:
 
 	m := compileMatcher(t, spec)
 	ctx := context.Background()
-	if profile, _, err := m.Eval(ctx,
-		permissions.ActionRequest{Argv: []string{"/bin/cat", notes}}); err != nil {
+	if profile, _, err := m.Eval(ctx, "/bin/cat", notes); err != nil {
 		t.Fatalf("Eval: %v", err)
 	} else {
 		t.Logf("profile:\n%v", profile)
@@ -69,7 +67,7 @@ allow:
 		cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // see above
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
-		err := m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+		err := m.Run(ctx, cmd)
 		return strings.TrimSpace(stdout.String()), err
 	}
 
@@ -92,8 +90,7 @@ func TestRunRefusesACallerEnv(t *testing.T) {
 	m := compileMatcher(t, matcherSpec)
 	cmd := exec.Command("/bin/cat", "/private/tmp/notes/x")
 	cmd.Env = []string{"PATH=/usr/bin"}
-	err := m.Run(context.Background(),
-		permissions.ActionRequest{Argv: []string{"/bin/cat", "/private/tmp/notes/x"}}, cmd)
+	err := m.Run(context.Background(), cmd)
 	if !errors.Is(err, seatbelt.ErrEnvNotFromPolicy) {
 		t.Errorf("got %v, want ErrEnvNotFromPolicy", err)
 	}

@@ -20,9 +20,8 @@ import (
 )
 
 type hookFlags struct {
-	Config cmdconfig.FilesFlag `subcmd:"config,config.yaml,configuration files as a comma separated list; a name without a directory is looked for on the configuration search path and a .json or .env suffix says what a file is. Naming any file replaces the default rather than adding to it"`
-	Self   string              `subcmd:"self,,absolute path to this binary to use in the rewritten command; the running executable by default"`
-	Decide bool                `subcmd:"decide-only,false,answer with a decision but do not rewrite the command; the harness then runs it unconfined and nothing is enforced"`
+	Self   string `subcmd:"self,,absolute path to this binary to use in the rewritten command; the running executable by default"`
+	Decide bool   `subcmd:"decide-only,false,answer with a decision but do not rewrite the command; the harness then runs it unconfined and nothing is enforced"`
 }
 
 // maxInput caps what is read from stdin. A hook payload carries a command line
@@ -220,7 +219,7 @@ func wrapPrefix(self, config string, quoted bool) string {
 	}
 	// shellPath and -c are fixed tokens with nothing in them a shell would
 	// act on, so they are spelled the same way in both variants.
-	parts := []string{quote(self), "run", "--config=" + quote(config),
+	parts := []string{quote(self), "--config=" + quote(config), "run",
 		"--", shellPath, "-c", ""}
 	return strings.Join(parts, " ")
 }
@@ -291,7 +290,11 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 	// Compiled before the already-wrapped check so that the rewritten command
 	// names the files that were actually read, which is also what that check
 	// has to compare against.
-	m, files, err := compile(ctx, &fl.Config)
+	m, loc, err := compiledPolicyFromContext(ctx)
+	if err != nil {
+		return reply(c, false, err.Error(), "")
+	}
+	files, err := absConfigFiles(loc)
 	if err != nil {
 		return reply(c, false, err.Error(), "")
 	}
@@ -320,6 +323,22 @@ func decide(ctx context.Context, fl *hookFlags, self string, input []byte) ([]by
 		return reply(c, true, reason+" (not enforced: --decide-only)", "")
 	}
 	return reply(c, true, reason, wrap(self, config, c))
+}
+
+func absConfigFiles(loc *cmdconfig.Located) ([]string, error) {
+	located, err := loc.ConfigFiles(loc.ParseOrder)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(located))
+	for _, f := range located {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, abs)
+	}
+	return files, nil
 }
 
 // executable returns the path to put in a rewritten command: the one given,

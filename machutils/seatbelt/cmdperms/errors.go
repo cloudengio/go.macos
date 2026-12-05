@@ -50,12 +50,6 @@ var (
 	// command confined rather than not running it.
 	ErrNotAllowed = errors.New("the request is not allowed")
 
-	// ErrUnsupportedRequest is returned by [Eval] for a request that names no
-	// command line, and so nothing a profile can be rendered for. The other
-	// request kinds are questions about a decision already taken; ask them
-	// with [permissions.Decision.Permits].
-	ErrUnsupportedRequest = errors.New("no SBPL can be rendered for this request kind")
-
 	// ErrNoCommand is returned by [Eval] and [SBPL] when the request or
 	// decision carries an empty Argv.
 	ErrNoCommand = errors.New("the request names no command")

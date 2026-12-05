@@ -54,7 +54,7 @@ and [SBPL] renders a decision on its own. [Registry] is the registry itself,
 for a caller assembling its own set.
 
     pol, err := cmdperms.Compile(ctx, cfg)
-    profile, dec, err := cmdperms.Eval(ctx, pol, req, os.Environ())
+    profile, dec, err := cmdperms.Eval(ctx, pol, argv, os.Environ())
 
 cloudeng.io/macos/machutils/seatbelt wraps those two in a Matcher and adds
 running the command, and is what a caller starting from a configuration
@@ -126,21 +126,18 @@ it, and no two would agree on what a capability name meant.
 ```go
 const KindMach = "seatbelt.mach-lookup"
 ```
-KindMach is the kind of request a Mach lookup permission answers.
-A permission is only ever evaluated against a request of its own kind, so
-the kind is what keeps a rule about one dimension from answering a question
-about another.
+KindMach is the kind of a Mach lookup permission.
 
 ### KindProcess
 ```go
 const KindProcess = "seatbelt.process"
 ```
-KindProcess is the kind of request a process capability permission answers.
+KindProcess is the kind of a process capability permission.
 
 
 
 ## Variables
-### ErrCannotEnforce, ErrCannotWithhold, ErrUnknownCapability, ErrNoArguments, ErrNotAllowed, ErrUnsupportedRequest, ErrNoCommand
+### ErrCannotEnforce, ErrCannotWithhold, ErrUnknownCapability, ErrNoArguments, ErrNotAllowed, ErrNoCommand
 ```go
 // ErrCannotEnforce is returned for a permission whose argument says more
 // than SBPL can express: outbound access to a host that is not the
@@ -180,11 +177,6 @@ ErrNoArguments = errors.New("at least one argument is required")
 // run at all. A caller that treated a denial as a profile would run the
 // command confined rather than not running it.
 ErrNotAllowed = errors.New("the request is not allowed")
-// ErrUnsupportedRequest is returned by [Eval] for a request that names no
-// command line, and so nothing a profile can be rendered for. The other
-// request kinds are questions about a decision already taken; ask them
-// with [permissions.Decision.Permits].
-ErrUnsupportedRequest = errors.New("no SBPL can be rendered for this request kind")
 // ErrNoCommand is returned by [Eval] and [SBPL] when the request or
 // decision carries an empty Argv.
 ErrNoCommand = errors.New("the request names no command")
@@ -213,16 +205,15 @@ own.
 
 ### Func Eval
 ```go
-func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, *permissions.Decision, error)
+func Eval(ctx context.Context, pol *permissions.Policy, argv, environ []string) (string, *permissions.Decision, error)
 ```
-Eval matches req against pol and returns the SBPL the request should run
+Eval matches argv against pol and returns the SBPL the command should run
 under, together with the decision that produced it.
 
-req must be a [permissions.ActionRequest], the only request that names a
-command line and so the only one a profile can be rendered for; anything
-else returns [ErrUnsupportedRequest]. A request the configuration does not
-allow returns [ErrNotAllowed] with the decision's own reason, since there is
-no profile for a command that may not run at all.
+argv must be non-empty, since there is no profile without a command binary.
+A command the configuration does not allow returns [ErrNotAllowed] with the
+decision's own reason, since there is no profile for a command that may not
+run at all.
 
 environ is what the configuration's environment filters are applied
 to. What the command should actually be given is the returned
@@ -303,39 +294,6 @@ Everything that can be checked without rendering - that a path is absolute
 and representable, that a capability name exists, that a network target is
 one a profile can carry - is checked when the configuration is compiled,
 so a decision that reaches Allow has already had its arguments validated.
-
-
-### Type MachRequest
-```go
-type MachRequest struct{ Name string }
-```
-MachRequest asks whether the Mach service Name may be looked up.
-
-### Methods
-
-```go
-func (MachRequest) Kind() string
-```
-Kind returns KindMach.
-
-
-
-
-### Type ProcessRequest
-```go
-type ProcessRequest struct{ Capability string }
-```
-ProcessRequest asks whether the named process capability is permitted.
-The names are those listed by [Capabilities].
-
-### Methods
-
-```go
-func (ProcessRequest) Kind() string
-```
-Kind returns KindProcess.
-
-
 
 
 

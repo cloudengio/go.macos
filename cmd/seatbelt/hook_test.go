@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"cloudeng.io/cmdutil/cmdconfig"
+	"cloudeng.io/cmdutil/permissions"
 )
 
 func TestShellQuoteAndAlreadyWrapped(t *testing.T) {
@@ -78,36 +79,48 @@ func TestParsePayloadEdgeCases(t *testing.T) {
 	}
 }
 
-// hookFlagsFor returns hook flags naming one configuration file. Config is a
-// FilesFlag rather than a string, so it is set rather than assigned: setting it
-// is also what replaces the default, which is the behaviour under test in
-// TestConfigLocation.
-func hookFlagsFor(t testing.TB, files ...string) *hookFlags {
+func hookContextFor(t testing.TB, files ...string) context.Context {
 	t.Helper()
-	fl := &hookFlags{}
-	if err := fl.Config.SetDefault(defaultConfigFile); err != nil {
+	var ff cmdconfig.FilesFlag
+	if err := ff.SetDefault(defaultConfigFile); err != nil {
 		t.Fatal(err)
 	}
 	for _, f := range files {
-		if err := fl.Config.Set(f); err != nil {
+		if err := ff.Set(f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return fl
+	hook := cmdconfig.ConfigHook[permissions.Config]{
+		Files:    &ff,
+		Spec:     cmdconfig.Spec{Path: cmdconfig.SearchPath(appDir)},
+		Required: true,
+	}
+	ctx, _, _, err := hook.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx
 }
 
 // configFlag returns a FilesFlag carrying the default, and set to files if any
 // are given, as the command's own flag parsing would leave it.
 func configFlag(t testing.TB, files ...string) *cmdconfig.FilesFlag {
 	t.Helper()
-	fl := hookFlagsFor(t, files...)
-	return &fl.Config
+	var ff cmdconfig.FilesFlag
+	if err := ff.SetDefault(defaultConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if err := ff.Set(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &ff
 }
 
-// TestConfigLocation covers how a configuration file is found: the default is
-// looked for on the search path and is optional, a file named on the command
-// line replaces it and is not, and having neither is an error rather than an
-// empty policy.
+// TestConfigLocation covers how a configuration file is found via ConfigHook:
+// the default is looked for on the search path and is optional, a file named on
+// the command line replaces it and is not, and having neither is an error.
 func TestConfigLocation(t *testing.T) {
 	dir := t.TempDir()
 	// The search path includes the current directory, which is what lets a
@@ -116,8 +129,23 @@ func TestConfigLocation(t *testing.T) {
 
 	spec := []byte("allow:\n  - name: a\n    match: '.'\n    permissions: []\n")
 
+	runHook := func(files ...string) (*cmdconfig.Located, error) {
+		ff := configFlag(t, files...)
+		hook := cmdconfig.ConfigHook[permissions.Config]{
+			Files:    ff,
+			Spec:     cmdconfig.Spec{Path: cmdconfig.SearchPath(appDir)},
+			Required: true,
+		}
+		ctx, _, _, err := hook.Run(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		_, loc, err := compiledPolicyFromContext(ctx)
+		return loc, err
+	}
+
 	t.Run("no configuration at all", func(t *testing.T) {
-		_, err := locate(configFlag(t))
+		_, err := runHook()
 		if err == nil || !strings.Contains(err.Error(), defaultConfigFile) {
 			t.Errorf("got %v, want an error naming %v", err, defaultConfigFile)
 		}
@@ -127,7 +155,7 @@ func TestConfigLocation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, defaultConfigFile), spec, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		loc, err := locate(configFlag(t))
+		loc, err := runHook()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +169,7 @@ func TestConfigLocation(t *testing.T) {
 		if err := os.WriteFile(other, spec, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		loc, err := locate(configFlag(t, other))
+		loc, err := runHook(other)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -151,7 +179,7 @@ func TestConfigLocation(t *testing.T) {
 	})
 
 	t.Run("a named file that does not exist is an error", func(t *testing.T) {
-		if _, err := locate(configFlag(t, filepath.Join(dir, "missing.yaml"))); err == nil {
+		if _, err := runHook(filepath.Join(dir, "missing.yaml")); err == nil {
 			t.Error("a configuration that was asked for and not found was accepted")
 		}
 	})
@@ -167,11 +195,11 @@ func TestConfigLocation(t *testing.T) {
 // runs somewhere else entirely.
 func assertAbsolute(t *testing.T, flag *cmdconfig.FilesFlag) {
 	t.Helper()
-	loc, err := locate(flag)
+	loc, err := flag.Locate(cmdconfig.Spec{Path: cmdconfig.SearchPath(appDir)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := configFiles(loc)
+	files, err := absConfigFiles(loc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +226,8 @@ allow:
 		t.Fatal(err)
 	}
 
-	fl := hookFlagsFor(t, cfgPath)
+	ctx := hookContextFor(t, cfgPath)
+	fl := &hookFlags{}
 	payload := func(cmd string) []byte {
 		b, _ := json.Marshal(claudeInput{
 			HookEventName: "PreToolUse",
@@ -210,19 +239,17 @@ allow:
 
 	// Allowed, and rewritten to run under the run subcommand, which is what
 	// makes the decision the kernel's rather than the harness's.
-	out, err := decide(context.Background(), fl, "/usr/local/bin/sb", payload("echo ok"))
-	if err != nil || !strings.Contains(string(out), `"allow"`) || !strings.Contains(string(out), "run --config=") {
+	out, err := decide(ctx, fl, "/usr/local/bin/sb", payload("echo ok"))
+	if err != nil || !strings.Contains(string(out), `"allow"`) || !strings.Contains(string(out), "--config=") {
 		t.Fatalf("allowed echo: got (%s, %v)", out, err)
 	}
 	// A command line no action matches is denied rather than passed through.
-	out, err = decide(context.Background(), fl, "/usr/local/bin/sb", payload("ls -la"))
+	out, err = decide(ctx, fl, "/usr/local/bin/sb", payload("ls -la"))
 	if err != nil || !strings.Contains(string(out), `"deny"`) {
 		t.Fatalf("disallowed ls: got (%s, %v)", out, err)
 	}
-	// A configuration that cannot be read denies rather than erroring out. The
-	// harness is asking a question, and leaving it unanswered is what lets the
-	// command run unconfined.
-	out, err = decide(context.Background(), &hookFlags{}, "/usr/local/bin/sb", payload("echo ok"))
+	// A configuration not loaded into context denies rather than erroring out.
+	out, err = decide(context.Background(), fl, "/usr/local/bin/sb", payload("echo ok"))
 	if err != nil || !strings.Contains(string(out), `"deny"`) {
 		t.Errorf("with no configuration: got (%s, %v), want a deny", out, err)
 	}
@@ -265,10 +292,10 @@ func FuzzShellQuoteRoundTrip(f *testing.F) {
 }
 
 func FuzzAlreadyWrappedNoBypass(f *testing.F) {
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml -- /bin/sh -c 'echo hi'")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb run --config=/etc/p.yaml -- /bin/sh -c 'echo hi' && rm -rf /")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "'/usr/local/bin/sb' run --config='/etc/p.yaml' -- /bin/sh -c 'echo '\\''hi'\\'''")
-	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb-evil run --config=/etc/p.yaml -- /bin/sh -c 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb --config=/etc/p.yaml run -- /bin/sh -c 'echo hi'")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb --config=/etc/p.yaml run -- /bin/sh -c 'echo hi' && rm -rf /")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "'/usr/local/bin/sb' --config='/etc/p.yaml' run -- /bin/sh -c 'echo '\\''hi'\\'''")
+	f.Add("/usr/local/bin/sb", "/etc/p.yaml", "/usr/local/bin/sb-evil --config=/etc/p.yaml run -- /bin/sh -c 'echo hi'")
 
 	f.Fuzz(func(t *testing.T, self, cfg, command string) {
 		if !alreadyWrapped(self, cfg, command) {
@@ -313,9 +340,9 @@ allow:
 `), 0o600); err != nil {
 		f.Fatal(err)
 	}
-	fl := hookFlagsFor(f, cfgPath)
+	fl := &hookFlags{}
 	const self = "/usr/local/bin/seatbelt"
-	ctx := context.Background()
+	ctx := hookContextFor(f, cfgPath)
 
 	f.Fuzz(func(t *testing.T, payload []byte) {
 		out, err := decide(ctx, fl, self, payload)
@@ -327,13 +354,12 @@ allow:
 			t.Fatalf("hook emitted invalid JSON %q: %v", out, err)
 		}
 		// If the output contains a rewritten command, re-feeding it must abstain.
-		verifyRewrittenAbstains(t, fl, self, raw)
+		verifyRewrittenAbstains(ctx, t, fl, self, raw)
 	})
 }
 
-func verifyRewrittenAbstains(t *testing.T, fl *hookFlags, self string, raw map[string]any) {
+func verifyRewrittenAbstains(ctx context.Context, t *testing.T, fl *hookFlags, self string, raw map[string]any) {
 	t.Helper()
-	ctx := t.Context()
 	if hso, ok := raw["hookSpecificOutput"].(map[string]any); ok {
 		if ui, ok := hso["updatedInput"].(map[string]any); ok {
 			if cmd, ok := ui["command"].(string); ok {

@@ -29,38 +29,32 @@ func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions
 	return cloned.Compile(ctx, regs...)
 }
 
-// Eval matches req against pol and returns the SBPL the request should run
+// Eval matches argv against pol and returns the SBPL the command should run
 // under, together with the decision that produced it.
 //
-// req must be a [permissions.ActionRequest], the only request that names a
-// command line and so the only one a profile can be rendered for; anything
-// else returns [ErrUnsupportedRequest]. A request the configuration does not
-// allow returns [ErrNotAllowed] with the decision's own reason, since there is
-// no profile for a command that may not run at all.
+// argv must be non-empty, since there is no profile without a command binary. A
+// command the configuration does not allow returns [ErrNotAllowed] with the
+// decision's own reason, since there is no profile for a command that may not
+// run at all.
 //
 // environ is what the configuration's environment filters are applied to. What
 // the command should actually be given is the returned
 // [permissions.Decision.Env], which is what those filters made of it: using
 // anything else discards half of what the configuration said, since one file
 // governs both the kernel policy and the environment.
-func Eval(ctx context.Context, pol *permissions.Policy, req permissions.Request, environ []string) (string, *permissions.Decision, error) {
-	action, ok := req.(permissions.ActionRequest)
-	if !ok {
-		return "", nil, fmt.Errorf("%w: %T: want %T",
-			ErrUnsupportedRequest, req, permissions.ActionRequest{})
-	}
-	if len(action.Argv) == 0 {
+func Eval(ctx context.Context, pol *permissions.Policy, argv, environ []string) (string, *permissions.Decision, error) {
+	if len(argv) == 0 {
 		return "", nil, ErrNoCommand
 	}
-	dec, err := pol.CheckAction(ctx, action.Argv, environ)
+	dec, err := pol.CheckAction(ctx, argv, environ)
 	if err != nil {
 		return "", nil, err
 	}
 	if !dec.Allowed() {
 		return "", dec, fmt.Errorf("%w: %v: %v",
-			ErrNotAllowed, strings.Join(action.Argv, " "), dec.Reason())
+			ErrNotAllowed, strings.Join(argv, " "), dec.Reason())
 	}
-	profile, err := SBPL(dec)
+	profile, err := renderSBPL(argv[0], dec)
 	if err != nil {
 		return "", dec, err
 	}
@@ -84,29 +78,34 @@ func SBPL(dec *permissions.Decision) (string, error) {
 	if len(argv) == 0 {
 		return "", ErrNoCommand
 	}
+	return renderSBPL(argv[0], dec)
+}
+
+func renderSBPL(execPath string, dec *permissions.Decision) (string, error) {
 	allowPerms := dec.Allow()
 	denyPerms := dec.Deny()
-	if len(permissions.Of[*permissions.FileRegexPermission](allowPerms)) > 0 ||
-		len(permissions.Of[*permissions.FileRegexPermission](denyPerms)) > 0 ||
-		len(permissions.Of[*permissions.ActionPermission](allowPerms)) > 0 ||
-		len(permissions.Of[*permissions.ActionPermission](denyPerms)) > 0 {
-		return "", fmt.Errorf("%w: built-in permissions require cmdperms.Registry before permissions.DefaultRegistry",
-			ErrCannotEnforce)
-	}
-	loader, err := sbpl.Loader(argv[0])
+	loader, err := sbpl.Loader(execPath)
 	if err != nil {
 		return "", err
 	}
 	var fragments []string
-	for _, p := range permissions.Of[Fragment](allowPerms) {
-		rules, err := p.Allow()
+	for _, p := range allowPerms {
+		f, ok := p.(Fragment)
+		if !ok {
+			return "", fmt.Errorf("%w: %T does not implement cmdperms.Fragment", ErrCannotEnforce, p)
+		}
+		rules, err := f.Allow()
 		if err != nil {
 			return "", err
 		}
 		fragments = append(fragments, rules)
 	}
-	for _, p := range permissions.Of[Fragment](denyPerms) {
-		rules, err := p.Deny()
+	for _, p := range denyPerms {
+		f, ok := p.(Fragment)
+		if !ok {
+			return "", fmt.Errorf("%w: %T does not implement cmdperms.Fragment", ErrCannotEnforce, p)
+		}
+		rules, err := f.Deny()
 		if err != nil {
 			return "", err
 		}

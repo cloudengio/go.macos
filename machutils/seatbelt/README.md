@@ -21,7 +21,7 @@ run it under that profile.
 
     cfg, err := permissions.ParseYAMLFiles(ctx, files)
     m, err := seatbelt.Compile(ctx, cfg)
-    err = m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+    err = m.Run(ctx, cmd)
 
 # What the kernel imposes on the design
 
@@ -112,20 +112,20 @@ as it reads, which is how a policy names something known only at launch time
 ### Methods
 
 ```go
-func (m *Matcher) Eval(ctx context.Context, req permissions.Request) (string, *permissions.Decision, error)
+func (m *Matcher) Eval(ctx context.Context, argv ...string) (string, *permissions.Decision, error)
 ```
-Eval returns the SBPL req should run under, and the decision that produced
+Eval returns the SBPL argv should run under, and the decision that produced
 it. It is [cmdperms.Eval] against this process's own environment, which the
 configuration's environment filters are applied to.
 
-See cmdperms.Eval for which requests can be evaluated and what is returned
-for one the configuration denies.
+See cmdperms.Eval for what is returned for a command the configuration
+denies.
 
 
 ```go
-func (m *Matcher) Exec(ctx context.Context, req permissions.Request) error
+func (m *Matcher) Exec(ctx context.Context, argv ...string) error
 ```
-Exec applies what Eval decides for req and replaces this process with the
+Exec applies what Eval decides for argv and replaces this process with the
 command. It returns only on failure.
 
 A profile is applied once per process and cannot be replaced, so attaching a
@@ -136,9 +136,9 @@ alive and run the command as a child.
 
 
 ```go
-func (m *Matcher) Run(ctx context.Context, req permissions.Request, cmd *exec.Cmd) error
+func (m *Matcher) Run(ctx context.Context, cmd *exec.Cmd) error
 ```
-Run runs req as a child of this process under what Eval decides for it,
+Run runs cmd as a child of this process under what Eval decides for it,
 returning what os/exec.Cmd.Run returns. Unlike [Matcher.Exec] it leaves the
 caller running, so one process can run many commands under policies of their
 own.
@@ -152,7 +152,7 @@ this:
 
     cmd := exec.Command(argv[0], argv[1:]...)
     cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-    err := m.Run(ctx, permissions.ActionRequest{Argv: argv}, cmd)
+    err := m.Run(ctx, cmd)
 
 Path, Args and Env are taken from the decision rather than from cmd,
 because those three are what the configuration decided and using the

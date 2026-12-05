@@ -286,104 +286,40 @@ func TestConfigurationErrors(t *testing.T) {
 func TestMatch(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("filesystem", func(t *testing.T) {
-		pol := compilePolicy(t, "read_glob('/private/tmp/**')")
-		for _, tc := range []struct {
-			req  permissions.Request
-			want bool
-		}{
-			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/tmp/x"}, true},
-			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/etc/hosts"}, false},
-			{permissions.FileRequest{Op: permissions.KindFileRead, Path: "relative/path"}, false},
-			{permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/private/tmp/x"}, false},
-			{permissions.FileRequest{Op: permissions.KindFileExec, Path: "/private/tmp/x"}, false},
-			{cmdperms.MachRequest{Name: "com.apple.logd"}, false},
-			{cmdperms.ProcessRequest{Capability: cmdperms.CapFork}, false},
-		} {
-			checkMatch(ctx, t, pol, tc.req, tc.want)
-		}
-	})
-
-	t.Run("mach_lookup", func(t *testing.T) {
-		pol := compilePolicy(t, "mach_lookup('com.apple.logd')")
-		checkMatch(ctx, t, pol, cmdperms.MachRequest{Name: "com.apple.logd"}, true)
-		checkMatch(ctx, t, pol, cmdperms.MachRequest{Name: "com.apple.other"}, false)
-		checkMatch(ctx, t, pol, cmdperms.ProcessRequest{Capability: cmdperms.CapFork}, false)
-	})
-
-	t.Run("net_connect", func(t *testing.T) {
-		pol := compilePolicy(t, "net_connect('127.0.0.1:8080')")
-		checkMatch(ctx, t, pol, permissions.NetRequest{Network: permissions.NetTCP, Host: "127.0.0.1", Port: 8080}, true)
-		checkMatch(ctx, t, pol, permissions.NetRequest{Network: permissions.NetTCP, Host: "localhost", Port: 8080}, true)
-		checkMatch(ctx, t, pol, permissions.NetRequest{Host: "::1", Port: 8080}, true)
-		checkMatch(ctx, t, pol, permissions.NetRequest{Network: permissions.NetTCP, Host: "127.0.0.1", Port: 9090}, false)
-		checkMatch(ctx, t, pol, permissions.NetRequest{Network: permissions.NetUDP, Host: "127.0.0.1", Port: 8080}, false)
-		checkMatch(ctx, t, pol, permissions.NetRequest{Network: permissions.NetTCP, Host: "10.0.0.1", Port: 8080}, false)
-		checkMatch(ctx, t, pol, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/tmp"}, false)
-		checkMatch(ctx, t, pol, cmdperms.MachRequest{Name: "com.apple.logd"}, false)
-	})
-
-	t.Run("process", func(t *testing.T) {
-		pol := compilePolicy(t, "process('fork', 'stdio')")
-		checkMatch(ctx, t, pol, cmdperms.ProcessRequest{Capability: cmdperms.CapFork}, true)
-		checkMatch(ctx, t, pol, cmdperms.ProcessRequest{Capability: cmdperms.CapStdio}, true)
-		checkMatch(ctx, t, pol, cmdperms.ProcessRequest{Capability: cmdperms.CapRuntime}, false)
-		checkMatch(ctx, t, pol, cmdperms.MachRequest{Name: "com.apple.logd"}, false)
-	})
-
-	t.Run("signal", func(t *testing.T) {
-		nonePol := compilePolicy(t, "signal('none')")
-		checkMatch(ctx, t, nonePol, permissions.SignalRequest{Target: permissions.ToSelf}, true)
-		checkMatch(ctx, t, nonePol, permissions.SignalRequest{Target: permissions.ToGroupMember}, false)
-		checkMatch(ctx, t, nonePol, permissions.SignalRequest{Target: permissions.ToOutsider}, false)
-
-		pgrpPol := compilePolicy(t, "signal('process-group')")
-		checkMatch(ctx, t, pgrpPol, permissions.SignalRequest{Target: permissions.ToSelf}, true)
-		checkMatch(ctx, t, pgrpPol, permissions.SignalRequest{Target: permissions.ToGroupMember}, true)
-		checkMatch(ctx, t, pgrpPol, permissions.SignalRequest{Target: permissions.ToOutsider}, false)
-
-		othersPol := compilePolicy(t, "signal('others')")
-		checkMatch(ctx, t, othersPol, permissions.SignalRequest{Target: permissions.ToSelf}, true)
-		checkMatch(ctx, t, othersPol, permissions.SignalRequest{Target: permissions.ToOutsider}, true)
-		checkMatch(ctx, t, othersPol, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/private/tmp"}, false)
-		checkMatch(ctx, t, othersPol, cmdperms.ProcessRequest{Capability: cmdperms.CapFork}, false)
-	})
-
-	t.Run("non-string registry arg", func(t *testing.T) {
-		reg := cmdperms.Registry()
-		for _, fn := range []string{
-			permissions.FuncReadRegex,
-			permissions.FuncWriteRegex,
-			permissions.FuncExecRegex,
-			permissions.FuncNetConnect,
-			permissions.FuncSignal,
-			cmdperms.FuncMachLookup,
-			cmdperms.FuncProcess,
-		} {
-			factory := reg.Get(fn)
+	for _, tc := range []struct {
+		name string
+		fn   string
+		args []string
+		want string
+	}{
+		{"read_regex", permissions.FuncReadRegex, []string{`^/private/tmp/.*$`}, permissions.KindFileRead},
+		{"write_regex", permissions.FuncWriteRegex, []string{`^/private/tmp/.*$`}, permissions.KindFileWrite},
+		{"exec_regex", permissions.FuncExecRegex, []string{`^/bin/echo$`}, permissions.KindFileExec},
+		{"action", permissions.FuncAction, []string{`^/bin/echo$`}, permissions.KindAction},
+		{"mach_lookup", cmdperms.FuncMachLookup, []string{"com.apple.logd"}, cmdperms.KindMach},
+		{"net_connect", permissions.FuncNetConnect, []string{"127.0.0.1:8080"}, permissions.KindNetConnect},
+		{"process", cmdperms.FuncProcess, []string{cmdperms.CapFork, cmdperms.CapStdio}, cmdperms.KindProcess},
+		{"signal", permissions.FuncSignal, []string{"self"}, permissions.KindSignal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory := cmdperms.Registry().Get(tc.fn)
 			if factory == nil {
-				t.Fatalf("%s is not registered", fn)
+				t.Fatalf("%s is not registered", tc.fn)
 			}
-			_, err := factory(ctx, 123)
-			if err == nil || !strings.Contains(err.Error(), "must be a string") || strings.Contains(err.Error(), "expected one or more") {
-				t.Errorf("%s: got %v, want plain type error", fn, err)
+			perm, err := factory(ctx)
+			if err != nil {
+				t.Fatalf("%s factory: %v", tc.fn, err)
 			}
-		}
-	})
-}
-
-func checkMatch(ctx context.Context, t *testing.T, pol *permissions.Policy, req permissions.Request, want bool) {
-	t.Helper()
-	dec, err := pol.CheckAction(ctx, []string{"cmd"}, nil)
-	if err != nil {
-		t.Fatalf("CheckAction: %v", err)
-	}
-	allowed, _, err := dec.Permits(ctx, req)
-	if err != nil {
-		t.Fatalf("%#v: %v", req, err)
-	}
-	if allowed != want {
-		t.Errorf("%#v: allowed=%v, want %v", req, allowed, want)
+			if perm.Kind() != tc.want {
+				t.Errorf("%s Kind() = %q, want %q", tc.fn, perm.Kind(), tc.want)
+			}
+			if err := perm.Args(tc.args...); err != nil {
+				t.Fatalf("%s Args(%v): %v", tc.fn, tc.args, err)
+			}
+			if err := perm.Args(); !errors.Is(err, cmdperms.ErrNoArguments) {
+				t.Errorf("%s Args() = %v, want ErrNoArguments", tc.fn, err)
+			}
+		})
 	}
 }
 
@@ -421,7 +357,7 @@ allow:
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, _, err := cmdperms.Eval(context.Background(), pol, permissions.ActionRequest{Argv: []string{"/bin/echo"}}, nil)
+	profile, _, err := cmdperms.Eval(context.Background(), pol, []string{"/bin/echo"}, nil)
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
@@ -449,36 +385,48 @@ func TestSBPLNeedsACommand(t *testing.T) {
 	}
 }
 
-func TestRegexMatchingAndMisorderedRegistry(t *testing.T) {
-	ctx := context.Background()
-	pol := compilePolicy(t,
-		`read_glob('/var/log/*.log')`,
-		`!read_glob('/var/log/secret*.log')`,
-		`write_regex('^/tmp/work/.*$')`,
-	)
-	checkMatch(ctx, t, pol, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/var/log/app.log"}, true)
-	checkMatch(ctx, t, pol, permissions.FileRequest{Op: permissions.KindFileRead, Path: "/var/log/secret1.log"}, false)
-	checkMatch(ctx, t, pol, permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/tmp/work/out.txt"}, true)
-	checkMatch(ctx, t, pol, permissions.FileRequest{Op: permissions.KindFileWrite, Path: "/var/log/app.log"}, false)
+type nonFragmentPerm struct{}
 
-	// Compiling with DefaultRegistry ahead of cmdperms.Registry leaves
-	// *permissions.FileRegexPermission in the decision; SBPL must refuse it
-	// rather than silently dropping the rule.
+func (nonFragmentPerm) Kind() string         { return "custom" }
+func (nonFragmentPerm) Args(...string) error { return nil }
+
+func TestSBPLRejectsNonFragmentPermission(t *testing.T) {
+	ctx := context.Background()
 	cfg, err := permissions.ParseYAML([]byte(
-		"allow:\n  - name: t\n    match: '^cmd'\n    permissions:\n      - \"read_glob('/var/log/*.log')\"\n"))
+		"allow:\n  - name: t\n    match: '^/bin/echo$'\n    permissions:\n      - \"custom_perm('x')\"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err = cfg.Compile(ctx, permissions.DefaultRegistry(), cmdperms.Registry())
+	extra := &permissions.Registry{}
+	permissions.Register(extra, "custom_perm", func(context.Context, ...any) (nonFragmentPerm, error) {
+		return nonFragmentPerm{}, nil
+	})
+	pol, err := cmdperms.Compile(ctx, cfg, extra)
 	if err != nil {
 		t.Fatal(err)
 	}
-	badDec, err := pol.CheckAction(ctx, []string{"cmd"}, nil)
-	if err != nil || !badDec.Allowed() {
-		t.Fatalf("%+v, %v", badDec, err)
+	dec, err := pol.CheckAction(ctx, []string{"/bin/echo"}, nil)
+	if err != nil || !dec.Allowed() {
+		t.Fatalf("%+v, %v", dec, err)
 	}
-	if _, err := cmdperms.SBPL(badDec); !errors.Is(err, cmdperms.ErrCannotEnforce) {
-		t.Errorf("SBPL with DefaultRegistry-first FileRegexPermission: got %v, want ErrCannotEnforce", err)
+	if _, err := cmdperms.SBPL(dec); !errors.Is(err, cmdperms.ErrCannotEnforce) {
+		t.Errorf("SBPL with non-Fragment permission: got %v, want ErrCannotEnforce", err)
+	}
+}
+
+func assertDecisionConsumed(t *testing.T, dec *permissions.Decision) {
+	t.Helper()
+	if !dec.Expired() {
+		t.Errorf("dec.Expired() = false, want true")
+	}
+	if got := dec.Allow(); got != nil {
+		t.Errorf("dec.Allow() = %v, want nil", got)
+	}
+	if got := dec.Argv(); got != nil {
+		t.Errorf("dec.Argv() = %v, want nil", got)
+	}
+	if got := dec.Deny(); got != nil {
+		t.Errorf("dec.Deny() = %v, want nil", got)
 	}
 }
 
@@ -499,22 +447,20 @@ allow:
 		t.Fatal(err)
 	}
 
-	_, dec, err := cmdperms.Eval(ctx, pol, permissions.ActionRequest{Argv: []string{"/bin/echo"}}, nil)
+	_, dec, err := cmdperms.Eval(ctx, pol, []string{"/bin/echo"}, nil)
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
-	if dec.Allowed() {
-		t.Errorf("dec.Allowed() = true on second call after Eval, want false")
+	if !dec.Allowed() {
+		t.Errorf("dec.Allowed() = false after Eval, want true (informational)")
 	}
-	if got := dec.Allow(); got != nil {
-		t.Errorf("dec.Allow() = %v after Eval, want nil", got)
+	// Eval consumes Allow and Deny, leaving Argv and Env for the caller to
+	// execute the command once.
+	if got := dec.Argv(); len(got) != 1 || got[0] != "/bin/echo" {
+		t.Errorf("first dec.Argv() after Eval = %v, want [/bin/echo]", got)
 	}
-	if got := dec.Argv(); got != nil {
-		t.Errorf("dec.Argv() = %v after Eval, want nil", got)
-	}
-	if got := dec.Deny(); got != nil {
-		t.Errorf("dec.Deny() = %v after Eval, want nil", got)
-	}
+	_ = dec.Env()
+	assertDecisionConsumed(t, dec)
 
 	dec2, err := pol.CheckAction(ctx, []string{"/bin/echo"}, nil)
 	if err != nil {
@@ -523,12 +469,16 @@ allow:
 	if _, err := cmdperms.SBPL(dec2); err != nil {
 		t.Fatalf("SBPL: %v", err)
 	}
-	if got := dec2.Allow(); got != nil {
-		t.Errorf("dec2.Allow() = %v after SBPL, want nil", got)
+	assertDecisionConsumed(t, dec2)
+
+	denied, err := pol.CheckAction(ctx, []string{"/bin/other"}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := dec2.Argv(); got != nil {
-		t.Errorf("dec2.Argv() = %v after SBPL, want nil", got)
+	if denied.Allowed() {
+		t.Errorf("denied.Allowed() = true, want false")
 	}
+	assertDecisionConsumed(t, denied)
 }
 
 func TestUseAnotherAction(t *testing.T) {
@@ -551,7 +501,7 @@ allow:
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	profile, _, err := cmdperms.Eval(ctx, pol, permissions.ActionRequest{Argv: []string{"/bin/sh"}}, nil)
+	profile, _, err := cmdperms.Eval(ctx, pol, []string{"/bin/sh"}, nil)
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
@@ -587,7 +537,7 @@ allow:
 	if err != nil {
 		t.Fatalf("Compile: %v", err)
 	}
-	profile, _, err := cmdperms.Eval(ctx, pol, permissions.ActionRequest{Argv: []string{"/bin/sh"}}, nil)
+	profile, _, err := cmdperms.Eval(ctx, pol, []string{"/bin/sh"}, nil)
 	if err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
@@ -599,24 +549,6 @@ allow:
 	} {
 		if !strings.Contains(profile, want) {
 			t.Errorf("profile missing %q:\n%s", want, profile)
-		}
-	}
-	for _, tc := range []struct {
-		req  permissions.Request
-		want bool
-	}{
-		{permissions.ActionRequest{Name: "helper"}, true},
-		{permissions.ActionRequest{Argv: []string{"/usr/local/bin/helper"}}, true},
-		{permissions.ActionRequest{Argv: []string{"/bin/echo"}}, true},
-		{permissions.ActionRequest{Argv: []string{"/bin/rm"}}, false},
-	} {
-		d, err := pol.CheckAction(ctx, []string{"/bin/sh"}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		allowed, _, err := d.Permits(ctx, tc.req)
-		if err != nil || allowed != tc.want {
-			t.Errorf("%#v: allowed=%v, want %v (err=%v)", tc.req, allowed, tc.want, err)
 		}
 	}
 }

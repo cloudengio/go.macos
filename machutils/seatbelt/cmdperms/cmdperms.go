@@ -64,19 +64,9 @@ func expr(fn string, args []string) string {
 	return fn + "(" + strings.Join(quoted, ", ") + ")"
 }
 
-// stringArgs validates that every argument is a string and that there is at
-// least one, and returns them.
-func stringArgs(fn string, args []any) ([]string, error) {
+func requireArgs(fn string, args []string) error {
 	if len(args) == 0 {
-		return nil, fmt.Errorf("%v: %w", fn, ErrNoArguments)
+		return fmt.Errorf("%v: %w", fn, ErrNoArguments)
 	}
-	out := make([]string, len(args))
-	for i, a := range args {
-		s, ok := a.(string)
-		if !ok {
-			return nil, fmt.Errorf("%v: argument %d must be a string, got %T", fn, i+1, a)
-		}
-		out[i] = s
-	}
-	return out, nil
+	return nil
 }

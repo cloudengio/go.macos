@@ -20,7 +20,6 @@ type fileRegexPermission struct {
 	op       string
 	fn       string
 	patterns []string
-	regexes  []permissions.FileRegex
 }
 
 // Kind returns [permissions.KindFileRead], [permissions.KindFileWrite], or
@@ -30,18 +29,21 @@ func (p *fileRegexPermission) Kind() string { return p.op }
 // String renders the permission as the expression it was written as.
 func (p *fileRegexPermission) String() string { return expr(p.fn, p.patterns) }
 
-// Match reports whether req names a path matching any configured pattern.
-func (p *fileRegexPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.FileRequest)
-	if !ok || r.Op != p.op {
-		return false, "", nil
+// Args validates and records the regular expression patterns.
+func (p *fileRegexPermission) Args(args ...string) error {
+	if err := requireArgs(p.fn, args); err != nil {
+		return err
 	}
-	for _, re := range p.regexes {
-		if re.Matches(r.Path) {
-			return true, p.String(), nil
+	for _, pat := range args {
+		if _, err := permissions.ParseFileRegex(pat); err != nil {
+			return fmt.Errorf("%v: %w", p.fn, err)
 		}
 	}
-	return false, "", nil
+	if _, err := denyRegexFragment(p.op, args); err != nil {
+		return fmt.Errorf("%v: %w", p.fn, err)
+	}
+	p.patterns = append([]string(nil), args...)
+	return nil
 }
 
 // Allow renders the SBPL rules permitting access to paths matching any regex.
@@ -79,27 +81,10 @@ func denyRegexFragment(kind string, patterns []string) (string, error) {
 }
 
 func fileRegexFactory(f permissions.EssentialFunc) registry.New[*fileRegexPermission] {
-	return func(_ context.Context, args ...any) (*fileRegexPermission, error) {
-		patterns, err := stringArgs(f.Name, args)
-		if err != nil {
-			return nil, err
-		}
-		regexes := make([]permissions.FileRegex, 0, len(patterns))
-		for _, pat := range patterns {
-			re, err := permissions.ParseFileRegex(pat)
-			if err != nil {
-				return nil, fmt.Errorf("%v: %w", f.Name, err)
-			}
-			regexes = append(regexes, re)
-		}
-		if _, err := denyRegexFragment(f.Kind, patterns); err != nil {
-			return nil, fmt.Errorf("%v: %w", f.Name, err)
-		}
+	return func(_ context.Context, _ ...any) (*fileRegexPermission, error) {
 		return &fileRegexPermission{
-			op:       f.Kind,
-			fn:       f.Name,
-			patterns: patterns,
-			regexes:  regexes,
+			op: f.Kind,
+			fn: f.Name,
 		}, nil
 	}
 }

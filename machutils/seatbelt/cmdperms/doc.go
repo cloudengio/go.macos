@@ -52,7 +52,7 @@
 // for a caller assembling its own set.
 //
 //	pol, err := cmdperms.Compile(ctx, cfg)
-//	profile, dec, err := cmdperms.Eval(ctx, pol, req, os.Environ())
+//	profile, dec, err := cmdperms.Eval(ctx, pol, argv, os.Environ())
 //
 // cloudeng.io/macos/machutils/seatbelt wraps those two in a Matcher and adds
 // running the command, and is what a caller starting from a configuration

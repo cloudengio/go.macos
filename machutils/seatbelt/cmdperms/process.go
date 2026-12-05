@@ -6,12 +6,10 @@ package cmdperms
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
-	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
@@ -22,15 +20,8 @@ import (
 // it, and no two would agree on what a capability name meant.
 const FuncProcess = "process"
 
-// KindProcess is the kind of request a process capability permission answers.
+// KindProcess is the kind of a process capability permission.
 const KindProcess = "seatbelt.process"
-
-// ProcessRequest asks whether the named process capability is permitted. The
-// names are those listed by [Capabilities].
-type ProcessRequest struct{ Capability string }
-
-// Kind returns KindProcess.
-func (ProcessRequest) Kind() string { return KindProcess }
 
 // The capabilities accepted by the process permission function.
 //
@@ -83,13 +74,20 @@ func (*processPermission) Kind() string { return KindProcess }
 // String renders the permission as the expression it was written as.
 func (p *processPermission) String() string { return expr(FuncProcess, p.caps) }
 
-// Match reports whether req names one of the permitted capabilities.
-func (p *processPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(ProcessRequest)
-	if !ok || !slices.Contains(p.caps, r.Capability) {
-		return false, "", nil
+// Args validates and records the process capability names.
+func (p *processPermission) Args(args ...string) error {
+	if err := requireArgs(FuncProcess, args); err != nil {
+		return fmt.Errorf("%w: expected one or more of %v",
+			err, strings.Join(Capabilities(), " "))
 	}
-	return true, p.String(), nil
+	for _, c := range args {
+		if !slices.Contains(Capabilities(), c) {
+			return fmt.Errorf("%v: %w: %q: expected one of %v",
+				FuncProcess, ErrUnknownCapability, c, strings.Join(Capabilities(), " "))
+		}
+	}
+	p.caps = append([]string(nil), args...)
+	return nil
 }
 
 // Allow renders the fragments for each named capability, in the order
@@ -128,20 +126,6 @@ func (p *processPermission) Deny() (string, error) {
 	return "", fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-func newProcess(_ context.Context, args ...any) (*processPermission, error) {
-	caps, err := stringArgs(FuncProcess, args)
-	if err != nil {
-		if errors.Is(err, ErrNoArguments) {
-			return nil, fmt.Errorf("%w: expected one or more of %v",
-				err, strings.Join(Capabilities(), " "))
-		}
-		return nil, err
-	}
-	for _, c := range caps {
-		if !slices.Contains(Capabilities(), c) {
-			return nil, fmt.Errorf("%v: %w: %q: expected one of %v",
-				FuncProcess, ErrUnknownCapability, c, strings.Join(Capabilities(), " "))
-		}
-	}
-	return &processPermission{caps: caps}, nil
+func newProcess(_ context.Context, _ ...any) (*processPermission, error) {
+	return &processPermission{}, nil
 }

@@ -46,32 +46,40 @@ func (p *netPermission) String() string {
 	return expr(permissions.FuncNetConnect, args)
 }
 
-// Match reports whether req is a connection to a loopback host on a permitted
-// TCP port.
-//
-// It answers for loopback spellings rather than for the targets as written: a
-// port is granted as (remote tcp "localhost:PORT"), so a target written as
-// 127.0.0.1 covers a connection to localhost or ::1 on the same port and vice
-// versa. Note that in SBPL "localhost:PORT" was also measured to cover other
-// addresses assigned to this host (such as LAN interfaces), whereas Match
-// checks IsLoopback() because interface addresses are not enumerated here.
-func (p *netPermission) Match(_ context.Context, req permissions.Request) (bool, string, error) {
-	r, ok := req.(permissions.NetRequest)
-	if !ok {
-		return false, "", nil
+// Args validates and records the outbound network targets.
+func (p *netPermission) Args(args ...string) error {
+	if err := requireArgs(permissions.FuncNetConnect, args); err != nil {
+		return err
 	}
-	if r.Network != "" && r.Network != permissions.NetTCP {
-		return false, "", nil
-	}
-	if !(permissions.NetTarget{Host: r.Host}).IsLoopback() {
-		return false, "", nil
-	}
-	for _, t := range p.targets {
-		if t.Port == r.Port {
-			return true, p.String(), nil
+	p.targets = make([]permissions.NetTarget, 0, len(args))
+	p.endpoints = make([]string, 0, len(args))
+	for _, s := range args {
+		t, err := permissions.ParseNetTarget(s)
+		if err != nil {
+			return fmt.Errorf("%v: %w", permissions.FuncNetConnect, err)
 		}
+		switch {
+		case !t.IsLoopback():
+			return fmt.Errorf("%v: %w: %v: a profile can confine egress to this host only",
+				permissions.FuncNetConnect, ErrCannotEnforce, t)
+		case t.Network == permissions.NetUDP:
+			return fmt.Errorf("%v: %w: %v: a profile can confine TCP only",
+				permissions.FuncNetConnect, ErrCannotEnforce, t)
+		case t.AnyPort():
+			return fmt.Errorf("%v: %w: %v: a profile names the ports it permits",
+				permissions.FuncNetConnect, ErrCannotEnforce, t)
+		}
+		endpoint := fmt.Sprintf("localhost:%d", t.Port)
+		// Rendered once here so that an endpoint the sbpl package will not
+		// accept is a configuration error rather than a failure to render the
+		// policy later.
+		if _, err := sbpl.NetworkOutboundTCP(endpoint); err != nil {
+			return fmt.Errorf("%v: %w", permissions.FuncNetConnect, err)
+		}
+		p.targets = append(p.targets, t)
+		p.endpoints = append(p.endpoints, endpoint)
 	}
-	return false, "", nil
+	return nil
 }
 
 // Allow renders the outbound rules.
@@ -87,47 +95,8 @@ func (p *netPermission) Deny() (string, error) {
 	return "", fmt.Errorf("%w: %v", ErrCannotWithhold, p)
 }
 
-// newNetConnect compiles net_connect, accepting only what SBPL can carry:
-// outbound TCP to a named port on the loopback interface.
-//
-// Rejecting the rest is the point. A target this cannot enforce has no reading
-// that is safe to assume - narrowing it would confine less than the
-// configuration says, widening it would grant more - so it is an error in the
-// configuration, named as such when the configuration is compiled.
-func newNetConnect(_ context.Context, args ...any) (*netPermission, error) {
-	raw, err := stringArgs(permissions.FuncNetConnect, args)
-	if err != nil {
-		return nil, err
-	}
-	p := &netPermission{
-		targets:   make([]permissions.NetTarget, 0, len(raw)),
-		endpoints: make([]string, 0, len(raw)),
-	}
-	for _, s := range raw {
-		t, err := permissions.ParseNetTarget(s)
-		if err != nil {
-			return nil, fmt.Errorf("%v: %w", permissions.FuncNetConnect, err)
-		}
-		switch {
-		case !t.IsLoopback():
-			return nil, fmt.Errorf("%v: %w: %v: a profile can confine egress to this host only",
-				permissions.FuncNetConnect, ErrCannotEnforce, t)
-		case t.Network == permissions.NetUDP:
-			return nil, fmt.Errorf("%v: %w: %v: a profile can confine TCP only",
-				permissions.FuncNetConnect, ErrCannotEnforce, t)
-		case t.AnyPort():
-			return nil, fmt.Errorf("%v: %w: %v: a profile names the ports it permits",
-				permissions.FuncNetConnect, ErrCannotEnforce, t)
-		}
-		endpoint := fmt.Sprintf("localhost:%d", t.Port)
-		// Rendered once here so that an endpoint the sbpl package will not
-		// accept is a configuration error rather than a failure to render the
-		// policy later.
-		if _, err := sbpl.NetworkOutboundTCP(endpoint); err != nil {
-			return nil, fmt.Errorf("%v: %w", permissions.FuncNetConnect, err)
-		}
-		p.targets = append(p.targets, t)
-		p.endpoints = append(p.endpoints, endpoint)
-	}
-	return p, nil
+// newNetConnect constructs a netPermission whose Args validates that only
+// outbound TCP to named ports on the loopback interface is requested.
+func newNetConnect(_ context.Context, _ ...any) (*netPermission, error) {
+	return &netPermission{}, nil
 }
