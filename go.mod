@@ -3,15 +3,15 @@ module cloudeng.io/macos
 go 1.27.4
 
 require (
-	cloudeng.io/algo v0.0.0-20261112002641-3f0b5fb85a24
+	cloudeng.io/algo v0.0.0-20261205014817-b1f044c4b977
 	cloudeng.io/aws v0.0.0-20261112002641-3f0b5fb85a24
 	cloudeng.io/cicd v0.0.0-20261118164247-00ff6e0d0bfd
-	cloudeng.io/cmdutil v0.0.0-20261112002641-3f0b5fb85a24
+	cloudeng.io/cmdutil v0.0.0-20261205014817-b1f044c4b977
 	cloudeng.io/encoding v0.0.0-20261118164247-00ff6e0d0bfd
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
-	cloudeng.io/file v0.0.0-20261118164247-00ff6e0d0bfd
+	cloudeng.io/file v0.0.0-20261205014817-b1f044c4b977
 	cloudeng.io/linux v0.0.0-20261023180431-d097b266b2f7
-	cloudeng.io/logging v0.0.0-20261112002641-3f0b5fb85a24
+	cloudeng.io/logging v0.0.0-20261205014817-b1f044c4b977
 	cloudeng.io/os v0.0.0-20261112002641-3f0b5fb85a24
 	cloudeng.io/security v0.0.0-20261112002641-3f0b5fb85a24
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
@@ -26,8 +26,8 @@ require (
 
 require (
 	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24 // indirect
-	cloudeng.io/sys v0.0.0-20261118164247-00ff6e0d0bfd // indirect
-	cloudeng.io/types v0.0.0-20261118164247-00ff6e0d0bfd // indirect
+	cloudeng.io/sys v0.0.0-20261205014817-b1f044c4b977 // indirect
+	cloudeng.io/types v0.0.0-20261205014817-b1f044c4b977 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.48.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27 // indirect
@@ -75,6 +75,5 @@ require (
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 )
