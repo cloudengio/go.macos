@@ -67,8 +67,9 @@ cmd/cloudeng-aws-secrets/cloudeng-aws-secrets
 cmd/cloudeng-keychain/cloudeng-keychain
 cmd/cloudeng-keychain/cloudeng-keychain.app
 cmd/cloudeng-keychain/cloudeng-keychain-plugin/cloudeng-keychain-plugin
-
 cmd/docker-entrypoint/docker-entrypoint
+cmd/seatbelt/seatbelt
+
 go.macos.code-workspace
 go.work
 go.work.sum

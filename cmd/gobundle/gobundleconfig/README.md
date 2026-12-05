@@ -8,23 +8,26 @@ import cloudeng.io/macos/cmd/gobundle/gobundleconfig
 ## Constants
 ### ConfigBundleEnvVar, EnvBundleEnvVar, ConfigDir, DefaultSharedConfigFile, DefaultAppConfigFile, DefaultEnvConfigFile
 ```go
-// ConfigBundleEnvVar names the environment variable whose value is a
-// comma-separated list of the configuration files to use, in place of the
-// default ones, if none were set on the command line.
-ConfigBundleEnvVar = "GOBUNDLE_CONFIG"
-// EnvBundleEnvVar is like ConfigBundleEnvVar for the file of environment
-// variable definitions.
-EnvBundleEnvVar = "GOBUNDLE_ENV_CONFIG"
-// ConfigDir is the application directory that the configuration files
-// are searched for in, within each of the locations that
-// cmdconfig.SearchPath returns.
-ConfigDir = "gobundle"
-DefaultSharedConfigFile = "gobundle-shared.yaml"
-DefaultAppConfigFile = "gobundle-app.yaml"
-// DefaultEnvConfigFile is the default file of NAME=VALUE definitions
-// rather than YAML, as parsed by cloudeng.io/cmdutil/envfile.
-DefaultEnvConfigFile = "gobundle-env.env"
+const (
+	// ConfigBundleEnvVar names the environment variable whose value is a
+	// comma-separated list of the configuration files to use, in place of the
+	// default ones, if none were set on the command line.
+	ConfigBundleEnvVar = "GOBUNDLE_CONFIG"
+	// EnvBundleEnvVar is like ConfigBundleEnvVar for the file of environment
+	// variable definitions.
+	EnvBundleEnvVar = "GOBUNDLE_ENV_CONFIG"
 
+	// ConfigDir is the application directory that the configuration files
+	// are searched for in, within each of the locations that
+	// cmdconfig.SearchPath returns.
+	ConfigDir = "gobundle"
+
+	DefaultSharedConfigFile = "gobundle-shared.yaml"
+	DefaultAppConfigFile    = "gobundle-app.yaml"
+	// DefaultEnvConfigFile is the default file of NAME=VALUE definitions
+	// rather than YAML, as parsed by cloudeng.io/cmdutil/envfile.
+	DefaultEnvConfigFile = "gobundle-env.env"
+)
 ```
 
 

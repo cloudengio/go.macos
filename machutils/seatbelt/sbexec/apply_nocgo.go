@@ -1,0 +1,17 @@
+// Copyright 2026 cloudeng llc. All rights reserved.
+// Use of this source code is governed by the Apache-2.0
+// license that can be found in the LICENSE file.
+
+//go:build darwin && !cgo
+
+package sbexec
+
+// Apply returns an error when cgo is disabled.
+func Apply(_ string) error {
+	return ErrCgoDisabled
+}
+
+// Exec returns an error when cgo is disabled.
+func Exec(_ string, _, _ []string) error {
+	return ErrCgoDisabled
+}
