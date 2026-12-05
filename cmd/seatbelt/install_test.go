@@ -162,7 +162,7 @@ func assertAmendedInPlace(t *testing.T, path, command string) {
 func TestInstallClaudeFromNothing(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	const command = "/usr/local/bin/seatbelt hook --config=/etc/seatbelt/config.yaml"
+	const command = "/usr/local/bin/seatbelt --config=/etc/seatbelt/config.yaml hook"
 	if err := installClaude(command, false); err != nil {
 		t.Fatal(err)
 	}

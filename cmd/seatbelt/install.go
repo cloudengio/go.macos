@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -35,10 +36,10 @@ const (
 var targets = []target{targetClaude, targetAgy}
 
 type installFlags struct {
-	Targets string `subcmd:"target,,comma separated list of harnesses to configure - claude or agy - or 'all' for every one this binary knows about"`
-	Self    string `subcmd:"self,,absolute path to this binary to put in the harness configuration; the running executable by default"`
-	Config  string `subcmd:"config,,configuration file to name in the harness configuration; by default none is named and the hook looks for config.yaml on the search path at the time it runs"`
-	DryRun  bool   `subcmd:"dry-run,false,write what would change to stdout and leave every file alone"`
+	Targets    string `subcmd:"target,,comma separated list of harnesses to configure - claude or agy - or 'all' for every one this binary knows about"`
+	Self       string `subcmd:"self,,absolute path to this binary to put in the harness configuration; the running executable by default"`
+	HookConfig string `subcmd:"hook-config,,configuration file to name in the harness configuration; by default none is named and the hook looks for config.yaml on the search path at the time it runs"`
+	DryRun     bool   `subcmd:"dry-run,false,write what would change to stdout and leave every file alone"`
 }
 
 // parseTargets turns the flag into the list of targets to apply. A name that
@@ -65,7 +66,7 @@ func parseTargets(list string) ([]target, error) {
 		if !found {
 			return nil, fmt.Errorf("unknown target %q: want one or more of %v, or all", name, names(targets))
 		}
-		if !contains(out, t) {
+		if !slices.Contains(out, t) {
 			out = append(out, t)
 		}
 	}
@@ -80,15 +81,6 @@ func names(ts []target) string {
 	return strings.Join(out, ", ")
 }
 
-func contains(ts []target, want target) bool {
-	for _, t := range ts {
-		if t == want {
-			return true
-		}
-	}
-	return false
-}
-
 // hookCommand is the command line a harness is configured to run: this binary,
 // its hook subcommand, and the configuration to use if one was named.
 //
@@ -97,17 +89,18 @@ func contains(ts []target, want target) bool {
 // in, which is not something this command can see or the harness promises to
 // keep.
 func hookCommand(self, config string) (string, error) {
-	parts := []string{quoteIfNeeded(self), "hook"}
+	parts := []string{quoteIfNeeded(self)}
 	if config != "" {
 		abs, err := filepath.Abs(config)
 		if err != nil {
 			return "", err
 		}
 		if _, err := os.Stat(abs); err != nil {
-			return "", fmt.Errorf("--config %v: %w", config, err)
+			return "", fmt.Errorf("--hook-config %v: %w", config, err)
 		}
 		parts = append(parts, "--config="+quoteIfNeeded(abs))
 	}
+	parts = append(parts, "hook")
 	return strings.Join(parts, " "), nil
 }
 
@@ -137,7 +130,7 @@ func installCmd(_ context.Context, values any, _ []string) error {
 	if err != nil {
 		return err
 	}
-	command, err := hookCommand(self, fl.Config)
+	command, err := hookCommand(self, fl.HookConfig)
 	if err != nil {
 		return err
 	}
