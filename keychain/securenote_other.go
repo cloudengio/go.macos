@@ -8,6 +8,10 @@ package keychain
 
 import "errors"
 
+// Accessibility mirrors the macOS keychain accessibility type on
+// non-darwin platforms.
+type Accessibility int
+
 // Option represents an option for configuring a keychain.T
 type Option func(o *options)
 
