@@ -92,7 +92,7 @@ func newAction(ctx context.Context, _ ...any) (*actionPermission, error) {
 // and resolves/validates action(...) references so that child actions never
 // narrow or grow the parent's permissions or constrain arguments that SBPL
 // cannot enforce.
-func prepareConfig(cfg *permissions.Config) (*permissions.Config, map[string][]string, error) {
+func prepareConfigWithResolved(cfg *permissions.Config) (*permissions.Config, map[string][]string, map[string]expandedActionPerms, error) {
 	cloned := cfg.Clone()
 	for _, spec := range cloned.Allow {
 		if spec.Name == "" {
@@ -107,7 +107,7 @@ func prepareConfig(cfg *permissions.Config) (*permissions.Config, map[string][]s
 	for i, spec := range cloned.Allow {
 		exp, err := expandActionPerms(cloned, spec.Permissions)
 		if err != nil {
-			return nil, nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
+			return nil, nil, nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 		}
 		resolved[specKey(i, spec)] = exp
 	}
@@ -119,7 +119,7 @@ func prepareConfig(cfg *permissions.Config) (*permissions.Config, map[string][]s
 			for _, pat := range act.args {
 				eps, err := resolveActionPattern(cloned, resolved, i, parentPerms, pat, act.deny)
 				if err != nil {
-					return nil, nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
+					return nil, nil, nil, fmt.Errorf("action[%d] (%s): %w", i, spec.NameOrMatch(), err)
 				}
 				table[pat] = append(table[pat], eps...)
 			}
@@ -129,7 +129,84 @@ func prepareConfig(cfg *permissions.Config) (*permissions.Config, map[string][]s
 		slices.Sort(v)
 		table[k] = slices.Compact(v)
 	}
-	return cloned, table, nil
+	return cloned, table, resolved, nil
+}
+
+func filterScopedConfig(cloned *permissions.Config, resolved map[string]expandedActionPerms, scope Scope) error {
+	if scope.Action != "" {
+		return filterByAction(cloned, scope.Action)
+	}
+	if scope.ParentAction != "" {
+		return filterByParentAction(cloned, resolved, scope.ParentAction)
+	}
+	return nil
+}
+
+func filterByAction(cloned *permissions.Config, action string) error {
+	var filtered []permissions.ActionSpec
+	for _, spec := range cloned.Allow {
+		if spec.Name == action {
+			filtered = append(filtered, spec)
+		}
+	}
+	if len(filtered) == 0 {
+		return fmt.Errorf("unknown allow action %q", action)
+	}
+	cloned.Allow = filtered
+	return nil
+}
+
+func filterByParentAction(cloned *permissions.Config, resolved map[string]expandedActionPerms, parentAction string) error {
+	allowed := make([]bool, len(cloned.Allow))
+	denied := make([]bool, len(cloned.Allow))
+	foundParent := false
+	for i, spec := range cloned.Allow {
+		if spec.Name != parentAction {
+			continue
+		}
+		foundParent = true
+		if err := markParentActionChildren(cloned.Allow, resolved[specKey(i, spec)], allowed, denied); err != nil {
+			return err
+		}
+	}
+	if !foundParent {
+		return fmt.Errorf("unknown parent allow action %q", parentAction)
+	}
+	var filtered []permissions.ActionSpec
+	for j, spec := range cloned.Allow {
+		if allowed[j] && !denied[j] {
+			filtered = append(filtered, spec)
+		}
+	}
+	cloned.Allow = filtered
+	return nil
+}
+
+// markParentActionChildren records which allow actions a parent's action(...)
+// permissions reach.
+//
+// Only named allow actions are reached: a parent whose action(...) names an
+// executable path regex rather than an action contributes nothing here, so
+// scoping to that parent is narrower than what the parent itself permits. That
+// is the safe direction - a scope that let through more than the parent does
+// would defeat the point of asking for one.
+func markParentActionChildren(allow []permissions.ActionSpec, parentPerms expandedActionPerms, allowed, denied []bool) error {
+	for _, act := range parentPerms.actions {
+		for _, pat := range act.args {
+			re, err := compileActionPattern(pat)
+			if err != nil {
+				return err
+			}
+			for _, j := range matchingAllowActions(allow, re) {
+				if act.deny {
+					denied[j] = true
+				} else {
+					allowed[j] = true
+				}
+			}
+		}
+	}
+	return nil
 }
 
 type parsedActionExpr struct {
@@ -208,14 +285,10 @@ func resolveActionPattern(
 	pat string,
 	deny bool,
 ) ([]string, error) {
-	if pat == "" {
-		return nil, fmt.Errorf("%s: empty regex", permissions.FuncAction)
-	}
-	re, err := regexp.Compile(pat)
+	re, err := compileActionPattern(pat)
 	if err != nil {
-		return nil, fmt.Errorf("%s: invalid regex %q: %w", permissions.FuncAction, pat, err)
+		return nil, err
 	}
-
 	matchedAllow := matchingAllowActions(cfg.Allow, re)
 	if deny {
 		return resolveDenyActionPattern(cfg.Allow, matchedAllow, pat)
@@ -226,6 +299,23 @@ func resolveActionPattern(
 	return resolveDirectExecPattern(cfg.Deny, re, pat)
 }
 
+// compileActionPattern compiles the regex an action(...) permission names, so
+// that every caller reports the same thing for the same bad pattern.
+func compileActionPattern(pat string) (*regexp.Regexp, error) {
+	if pat == "" {
+		return nil, fmt.Errorf("%s: empty regex", permissions.FuncAction)
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, fmt.Errorf("%s: invalid regex %q: %w", permissions.FuncAction, pat, err)
+	}
+	return re, nil
+}
+
+// matchingAllowActions returns the indices of the named allow actions whose
+// name re matches. Only named actions can be matched: an action(...) naming an
+// executable path rather than an action is resolved by
+// [resolveDirectExecPattern] instead.
 func matchingAllowActions(allow []permissions.ActionSpec, re *regexp.Regexp) []int {
 	var matched []int
 	for j, child := range allow {
@@ -284,7 +374,7 @@ func resolveMatchedAllowActions(
 	return eps, nil
 }
 
-func resolveDirectExecPattern(deny []permissions.ActionSpec, re *regexp.Regexp, pat string) ([]string, error) {
+func resolveDirectExecPattern(deny []permissions.DenySpec, re *regexp.Regexp, pat string) ([]string, error) {
 	if !isExecutableOnlyRegex(pat) {
 		return nil, fmt.Errorf("%s: %w: %q must name an allow action or an executable-only absolute path regex",
 			permissions.FuncAction, ErrCannotEnforce, pat)

@@ -193,6 +193,19 @@ func Capabilities() []string
 Capabilities returns the capability names the process permission function
 accepts.
 
+### Func Check
+```go
+func Check(ctx context.Context, pol *permissions.Policy, argv, environ []string) (*permissions.Decision, error)
+```
+Check matches argv against pol and returns the decision, as [Eval] does,
+without rendering a profile. It is for a caller that has to act on the
+decision before the profile can be rendered - starting a proxy for the
+network ACLs the decision carries, say - and that then calls [Profile].
+
+The returned decision is non-nil whenever pol produced one, including for
+a command that was refused: the error is [ErrNotAllowed] and the decision
+carries the reason.
+
 ### Func Compile
 ```go
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error)
@@ -202,6 +215,13 @@ Compile compiles cfg against the registries a seatbelt policy needs:
 them read_glob and write_glob), followed by [permissions.DefaultRegistry]
 for the action and environment functions, plus any extra a caller has of its
 own.
+
+### Func CompileScoped
+```go
+func CompileScoped(ctx context.Context, cfg *permissions.Config, scope Scope, extra ...*permissions.Registry) (*permissions.Policy, error)
+```
+CompileScoped compiles cfg with optional [Scope] filtering applied after
+validating use(...) and action(...) references against the full config.
 
 ### Func Eval
 ```go
@@ -221,6 +241,27 @@ to. What the command should actually be given is the returned
 anything else discards half of what the configuration said, since one file
 governs both the kernel policy and the environment.
 
+### Func Profile
+```go
+func Profile(argv []string, dec *permissions.Decision, extraAllowFragments ...string) (string, error)
+```
+Profile renders dec as a complete profile for a command whose binary is
+argv[0]: the loader fragment first, then what each granted permission
+renders, then any extraAllowFragments, then what each withheld permission
+does.
+
+The order is what makes a profile safe to build out of parts. SBPL is
+last-match-wins, so an exclusion is only an exclusion if nothing after it
+says otherwise, and every grant has to precede every withholding. The loader
+comes first because it grants the least and anything after it may narrow
+what it allowed. extraAllowFragments sit with the grants for that reason,
+and are emitted verbatim: nothing here validates them, so a caller passing a
+hand-written fragment is responsible for what it says.
+
+Prefer this to [SBPL] when argv is already to hand. [permissions.Decision]'s
+accessors are single-use, and SBPL spends the one read of Argv that a caller
+may still need.
+
 ### Func Registry
 ```go
 func Registry() *permissions.Registry
@@ -234,17 +275,14 @@ want that instead.
 
 ### Func SBPL
 ```go
-func SBPL(dec *permissions.Decision) (string, error)
+func SBPL(dec *permissions.Decision, extraAllowFragments ...string) (string, error)
 ```
-SBPL renders dec as a complete profile: the loader fragment for Argv()[0]
-first, then what each granted permission renders, then what each withheld
-one does.
+SBPL renders dec as [Profile] does, taking the command from the decision
+itself.
 
-The order is what makes a profile safe to build out of parts. SBPL is
-last-match-wins, so an exclusion is only an exclusion if nothing after it
-says otherwise, and every grant has to precede every withholding. The loader
-comes first because it grants the least and anything after it may narrow
-what it allowed.
+It consumes dec.Argv, which [permissions.Decision] permits only once: a
+caller that needs the command line as well must read it before calling this,
+or call [Profile] instead.
 
 
 
@@ -294,6 +332,20 @@ Everything that can be checked without rendering - that a path is absolute
 and representable, that a capability name exists, that a network target is
 one a profile can carry - is checked when the configuration is compiled,
 so a decision that reaches Allow has already had its arguments validated.
+
+
+### Type Scope
+```go
+type Scope struct {
+	// Action restricts matching to allow actions with this Name.
+	Action string
+	// ParentAction restricts matching to child allow actions permitted by
+	// this named allow action's action(...) permissions.
+	ParentAction string
+}
+```
+Scope restricts which allow actions in a configuration are active when
+compiling a policy. At most one of Action and ParentAction may be set.
 
 
 

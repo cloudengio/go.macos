@@ -651,3 +651,142 @@ allow:
 		}
 	}
 }
+
+func TestProfileActionScoping(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "policy.yaml")
+	if err := os.WriteFile(cfg, []byte(`
+allow:
+  - name: parent
+    match: '^/bin/sh\b'
+    permissions:
+      - read_glob('/tmp/**')
+      - action('echo-only')
+  - name: echo-only
+    match: '^/bin/echo\b'
+    permissions:
+      - read_glob('/tmp/**')
+  - name: other
+    match: '^/bin/ls\b'
+    permissions:
+      - read_glob('/tmp/**')
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// --action selects echo-only and rejects /bin/ls.
+	stdout, stderr, err := run(t, "--config="+cfg, "profile", "--action=echo-only", "--", "/bin/echo", "hi")
+	if err != nil || !strings.Contains(stdout, "; action: echo-only") {
+		t.Fatalf("profile --action=echo-only: err=%v stderr=%s stdout=%s", err, stderr, stdout)
+	}
+	if _, _, err := run(t, "--config="+cfg, "profile", "--action=echo-only", "--", "/bin/ls"); err == nil {
+		t.Fatal("expected /bin/ls to be denied under --action=echo-only")
+	}
+
+	// --parent-action selects only echo-only, rejecting parent and other.
+	stdout, stderr, err = run(t, "--config="+cfg, "profile", "--parent-action=parent", "--", "/bin/echo", "hi")
+	if err != nil || !strings.Contains(stdout, "; action: echo-only") {
+		t.Fatalf("profile --parent-action=parent: err=%v stderr=%s stdout=%s", err, stderr, stdout)
+	}
+	if _, _, err := run(t, "--config="+cfg, "profile", "--parent-action=parent", "--", "/bin/ls"); err == nil {
+		t.Fatal("expected /bin/ls to be denied under --parent-action=parent")
+	}
+}
+
+func TestExecRefusals(t *testing.T) {
+	t.Chdir(t.TempDir())
+	_, _, config := workspace(t)
+	if _, stderr, err := run(t, "--config="+config, "exec", "--", "/bin/sh", "-c", "git push origin"); err == nil || !strings.Contains(stderr, `denied by action "no-push"`) {
+		t.Fatalf("expected deny error for exec, got err=%v stderr=%q", err, stderr)
+	}
+	if _, stderr, err := run(t, "--config="+config, "run", "--no-proxy", "--action=missing", "--", "/bin/sh", "-c", "echo hi"); err == nil || !strings.Contains(stderr, `unknown allow action "missing"`) {
+		t.Fatalf("expected unknown action error for run, got err=%v stderr=%q", err, stderr)
+	}
+}
+
+// netaclWorkspace writes a configuration whose allow action carries a network
+// ACL permitting one loopback port, which is what makes run start a proxy.
+func netaclWorkspace(t *testing.T, upstreamPort int) string {
+	t.Helper()
+	dir := t.TempDir()
+	spec := fmt.Sprintf(`
+network:
+  upstream:
+    domains:
+      allow: ['upstream.example.com']
+    ips:
+      allow_private: true
+    ports:
+      allow: [%d]
+allow:
+  - name: fetch
+    match: '^/bin/echo\b'
+    permissions:
+      - exec_glob('/bin/echo')
+      - env_new()
+      - env_allow('^PATH$')
+      - netacl('upstream')
+`, upstreamPort)
+	config := filepath.Join(dir, "netacl.yaml")
+	if err := os.WriteFile(config, []byte(spec), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+// TestRunStartsTheProxy covers the whole of what run adds over exec: a matched
+// action carrying network ACLs gets a local proxy, the profile gets the grant
+// that reaches it, the command gets the proxy variables, and the command runs.
+//
+// It is also the regression test for a panic that made every run invocation
+// fail: permissions.Decision's accessors are single-use, and run rendered the
+// profile with cmdperms.SBPL - which spends the one read of Argv - and then
+// read Argv again to build the command.
+func TestRunStartsTheProxy(t *testing.T) {
+	config := netaclWorkspace(t, 9999)
+	stdout, stderr, err := run(t, "--config="+config, "run", "--print-profile", "--", "/bin/echo", "ran")
+	if err != nil {
+		t.Fatalf("%v (stderr: %v)", err, stderr)
+	}
+	if got := strings.TrimSpace(stdout); got != "ran" {
+		t.Errorf("got stdout %q, want %q", got, "ran")
+	}
+	// The profile grants outbound TCP to a loopback port, and to nothing else.
+	if !strings.Contains(stderr, "network-outbound") {
+		t.Errorf("no network grant in the profile:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, `(remote tcp "localhost:`) {
+		t.Errorf("the network grant is not scoped to a loopback port:\n%s", stderr)
+	}
+
+	// --no-proxy is the way to run the same action unproxied, and then there is
+	// no network grant at all rather than an unreachable one.
+	_, noProxyStderr, err := run(t, "--config="+config, "run", "--no-proxy", "--print-profile", "--", "/bin/echo", "ran")
+	if err != nil {
+		t.Fatalf("--no-proxy: %v (stderr: %v)", err, noProxyStderr)
+	}
+	if strings.Contains(noProxyStderr, "network-outbound") {
+		t.Errorf("--no-proxy still granted network:\n%s", noProxyStderr)
+	}
+}
+
+// TestRunAndExecAgree checks that the two forms decide the same thing for the
+// same command line. They render the profile by different routes - exec through
+// Matcher.Eval, run through cmdperms.Check and cmdperms.Profile - and a
+// divergence would mean a command confined one way and not the other.
+func TestRunAndExecAgree(t *testing.T) {
+	dir, writable, config := workspace(t)
+	script := fmt.Sprintf(`: > %v/w && echo wrote-inside; : > %v/w 2>/dev/null || echo blocked-outside`,
+		writable, dir)
+	for _, subcmd := range []string{"run", "exec"} {
+		stdout, stderr, err := run(t, "--config="+config, subcmd, "--", "/bin/sh", "-c", marker+" "+script)
+		if err != nil {
+			t.Fatalf("%v: %v (stderr: %v)", subcmd, err, stderr)
+		}
+		for _, want := range []string{"wrote-inside", "blocked-outside"} {
+			if !strings.Contains(stdout, want) {
+				t.Errorf("%v: got %q, want it to contain %q", subcmd, stdout, want)
+			}
+		}
+	}
+}

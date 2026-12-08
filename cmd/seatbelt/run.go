@@ -8,22 +8,41 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 
 	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/cmdutil/permissions"
+	"cloudeng.io/macos/cmd/seatbelt/internal/netproxy"
 	"cloudeng.io/macos/machutils/seatbelt"
+	"cloudeng.io/macos/machutils/seatbelt/cmdperms"
 	"cloudeng.io/macos/machutils/seatbelt/sbexec"
+	"cloudeng.io/macos/machutils/seatbelt/sbpl"
 )
 
+// ExecFlags are the flags shared by exec, run, and profile.
+//
+// Exported, unlike every other flag type here, because runFlags embeds it and
+// cloudeng.io/cmdutil/flags reflects over the embedded field to register what
+// it holds: an unexported embedded struct panics there rather than registering
+// nothing, so this name is load-bearing.
+type ExecFlags struct {
+	Print        bool            `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
+	Read         flags.Repeating `subcmd:"read,,additional read_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	Write        flags.Repeating `subcmd:"write,,additional write_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	Exec         flags.Repeating `subcmd:"exec,,additional exec_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	Action       string          `subcmd:"action,,restrict matching to the named allow action"`
+	ParentAction string          `subcmd:"parent-action,,restrict matching to child allow actions permitted by this named parent action"`
+}
+
 type runFlags struct {
-	Print bool            `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
-	Read  flags.Repeating `subcmd:"read,,additional read_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
-	Write flags.Repeating `subcmd:"write,,additional write_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
-	Exec  flags.Repeating `subcmd:"exec,,additional exec_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	ExecFlags
+	NoProxy bool `subcmd:"no-proxy,false,disable the automatic local network proxy even when the matched action has network ACLs"`
 }
 
 // evaluate returns the profile the arguments should run under, together with
@@ -39,8 +58,8 @@ func evaluate(ctx context.Context, m *seatbelt.Matcher, args []string) (string, 
 }
 
 // compileFlags compiles the matcher configured by fl, including any --read,
-// --write, or --exec glob flags.
-func compileFlags(ctx context.Context, fl *runFlags) (*seatbelt.Matcher, error) {
+// --write, or --exec glob flags and action scoping.
+func compileFlags(ctx context.Context, fl *ExecFlags) (*seatbelt.Matcher, error) {
 	for _, flag := range []struct {
 		name   string
 		values []string
@@ -75,13 +94,16 @@ func compileFlags(ctx context.Context, fl *runFlags) (*seatbelt.Matcher, error) 
 			})
 		}
 	}
-	m, _, err := compiledPolicyFromContext(ctx, mods...)
+	m, _, err := compiledPolicyFromContextScoped(ctx, cmdperms.Scope{
+		Action:       fl.Action,
+		ParentAction: fl.ParentAction,
+	}, mods...)
 	return m, err
 }
 
-// runCmd applies the policy for a command line and becomes the command.
-func runCmd(ctx context.Context, values any, args []string) error {
-	fl, ok := values.(*runFlags)
+// execCmd applies the policy for a command line and replaces this process with it.
+func execCmd(ctx context.Context, values any, args []string) error {
+	fl, ok := values.(*ExecFlags)
 	if !ok {
 		return fmt.Errorf("unexpected flag type %T", values)
 	}
@@ -102,12 +124,135 @@ func runCmd(ctx context.Context, values any, args []string) error {
 	}
 	env := dec.Env()
 	_ = writeProfile(os.Stderr, dec.Action(), env, profile)
-	return sbexec.Exec(profile, dec.Argv(), env)
+	// argv rather than dec.Argv(): the decision's accessors are single-use and
+	// there is nothing to gain from spending one on a value already to hand.
+	return sbexec.Exec(profile, argv, env)
+}
+
+// runCmd applies the policy for a command line and runs it as a child process,
+// starting a local network proxy when the matched action has network ACLs.
+//
+// The command's own exit status is this process's exit status, as it is for
+// exec. exec gets that for free by replacing the process; run has to pass it
+// on, and without it every command a harness runs through the hook would look
+// like it exited 1 - which for grep, diff, or a test runner means something
+// quite different from what happened.
+func runCmd(ctx context.Context, values any, args []string) error {
+	fl, ok := values.(*runFlags)
+	if !ok {
+		return fmt.Errorf("unexpected flag type %T", values)
+	}
+	code, err := runConfined(ctx, fl, args)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		// Reached only once runConfined's deferred proxy shutdown has unwound.
+		os.Exit(code)
+	}
+	return nil
+}
+
+// exitCode is the status a caller should exit with for a finished command: its
+// own, or the shell's 128+n for one a signal ended. An error that is not the
+// command's exit status is returned for reporting instead.
+//
+// A profile that could not be applied arrives here as 126, which sbexec's
+// re-exec'd child exits with after writing why to stderr, so "could not be
+// confined" stays distinguishable from any status a command chooses itself.
+func exitCode(err error) (int, error) {
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return 0, err
+	}
+	if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal()), nil
+	}
+	return exitErr.ExitCode(), nil
+}
+
+// runConfined does the work of runCmd, returning the command's exit status so
+// that every deferred close here has run before the caller exits with it.
+func runConfined(ctx context.Context, fl *runFlags, args []string) (int, error) {
+	argv, err := permissions.ParseCommandLine(args)
+	if err != nil {
+		return 0, err
+	}
+	m, err := compileFlags(ctx, &fl.ExecFlags)
+	if err != nil {
+		return 0, err
+	}
+	// Check rather than Eval, because the profile cannot be rendered until the
+	// proxy below has a port: the grant that reaches it is part of the profile.
+	dec, err := cmdperms.Check(ctx, m.Policy, argv, os.Environ())
+	if err != nil {
+		return 0, err
+	}
+	env := dec.Env()
+	var extraAllow []string
+	if acls := dec.NetACLs(); len(acls) > 0 && !fl.NoProxy {
+		srv, err := netproxy.Start(permissions.MergeNetworkACLs(acls...))
+		if err != nil {
+			return 0, fmt.Errorf("starting network proxy: %w", err)
+		}
+		defer func() { _ = srv.Close() }()
+		netFrag, err := sbpl.NetworkOutboundTCP(fmt.Sprintf("localhost:%d", srv.Port()))
+		if err != nil {
+			return 0, err
+		}
+		extraAllow = append(extraAllow, netFrag)
+		env = withProxyEnv(env, srv.URL())
+	}
+	profile, err := cmdperms.Profile(argv, dec, extraAllow...)
+	if err != nil {
+		return 0, err
+	}
+	if fl.Print {
+		_ = writeProfile(os.Stderr, dec.Action(), env, profile)
+	}
+	// Not [seatbelt.Matcher.Run], which takes the environment from the decision
+	// and refuses a cmd that has one: the proxy variables have to be added to
+	// what the configuration decided, so this builds the command itself.
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv was approved by cmdperms.Check
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = env
+	return exitCode(sbexec.Run(profile, cmd))
+}
+
+// proxyEnvKeys are the variables set to the local proxy.
+var proxyEnvKeys = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy",
+}
+
+// noProxyEnvKeys are dropped rather than set. An inherited NO_PROXY tells a
+// client to bypass the proxy for hosts it names, and the profile grants nothing
+// but the proxy's own port: bypassing it means a connection the kernel refuses,
+// reported as a network error that says nothing about policy.
+var noProxyEnvKeys = []string{"NO_PROXY", "no_proxy"}
+
+func withProxyEnv(env []string, proxyURL string) []string {
+	out := make([]string, 0, len(env)+len(proxyEnvKeys))
+	for _, e := range env {
+		name, _, _ := strings.Cut(e, "=")
+		if slices.Contains(proxyEnvKeys, name) || slices.Contains(noProxyEnvKeys, name) {
+			continue
+		}
+		out = append(out, e)
+	}
+	for _, k := range proxyEnvKeys {
+		out = append(out, k+"="+proxyURL)
+	}
+	return out
 }
 
 // profileCmd prints what a command line would run under without running it.
 func profileCmd(ctx context.Context, values any, args []string) error {
-	fl, ok := values.(*runFlags)
+	fl, ok := values.(*ExecFlags)
 	if !ok {
 		return fmt.Errorf("unexpected flag type %T", values)
 	}

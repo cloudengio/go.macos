@@ -1,3 +1,24 @@
+# An example configuration, exercising each kind of rule the seatbelt command
+# understands. It is not a recommended policy: it is small enough to read.
+
+# Named network ACLs, referred to by netacl(...) below. An action that carries
+# one is run by `seatbelt run` with a local proxy in front of it: the profile
+# grants outbound TCP to that proxy and nothing else, so a command that ignores
+# the proxy reaches nothing at all rather than reaching the internet.
+network:
+  api_only:
+    domains:
+      allow: ["*.githubusercontent.com", "api.github.com"]
+    ports:
+      # Omitting this allows 80 and 443 only. Any other port has to be named.
+      allow: [443]
+    urls:
+      # Carves one host out of the wildcard above. Deny rules on an https URL
+      # can only name a host: the path of an https request is inside TLS, so
+      # the proxy never sees it. A path here is refused when the ACL is
+      # compiled rather than quietly ignored.
+      deny_prefixes: ["https://raw.githubusercontent.com/"]
+
 permissions:
   read_tmp:
     - read_glob("/tmp/**")
@@ -12,7 +33,23 @@ allow:
       - use("read_tmp")
       - '!read_glob("/tmp/x")'
 
+  - match: "^/usr/bin/curl"
+    name: "curl"
+    permissions:
+      - use("read_tmp")
+      - netacl("api_only")
+
   - match: "^/bin/bash"
     permissions:
       - use("read_tmp")
       - action('^/bin/ls')
+      # Names the curl action above rather than curl's path, so that running it
+      # is governed by that action's rules. An action() naming an executable
+      # path instead would grant the exec with no network at all, which for a
+      # network tool is a confusing way to fail.
+      - action('^curl$')
+      # A parent has to carry the same permissions as the actions it names,
+      # including their network ACLs: one profile covers the shell and
+      # everything it runs, and a profile cannot be narrowed once applied. So
+      # naming curl here means this shell can reach api_only too.
+      - netacl("api_only")
