@@ -108,6 +108,13 @@ as it reads, which is how a policy names something known only at launch time
     m, err := seatbelt.Compile(ctx, cfg)
 
 
+```go
+func CompileScoped(ctx context.Context, cfg *permissions.Config, scope cmdperms.Scope) (*Matcher, error)
+```
+CompileScoped compiles cfg with optional action/parent-action scoping into a
+Matcher.
+
+
 
 ### Methods
 
