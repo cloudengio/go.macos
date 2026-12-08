@@ -14,6 +14,7 @@ import (
 	"cloudeng.io/cmdutil/cmdconfig"
 	"cloudeng.io/cmdutil/permissions"
 	"cloudeng.io/macos/machutils/seatbelt"
+	"cloudeng.io/macos/machutils/seatbelt/cmdperms"
 )
 
 // appDir is this command's directory within the user's configuration
@@ -29,6 +30,10 @@ const defaultConfigFile = "config.yaml"
 // files stored in ctx by cmdconfig.ConfigHook, applies any optional modifiers,
 // and compiles a seatbelt.Matcher.
 func compiledPolicyFromContext(ctx context.Context, modify ...func(*permissions.Config)) (*seatbelt.Matcher, *cmdconfig.Located, error) {
+	return compiledPolicyFromContextScoped(ctx, cmdperms.Scope{}, modify...)
+}
+
+func compiledPolicyFromContextScoped(ctx context.Context, scope cmdperms.Scope, modify ...func(*permissions.Config)) (*seatbelt.Matcher, *cmdconfig.Located, error) {
 	cfg, ok := cmdutil.ContextValue[permissions.Config](ctx)
 	if !ok {
 		return nil, nil, errors.New("configuration not loaded into context")
@@ -41,7 +46,7 @@ func compiledPolicyFromContext(ctx context.Context, modify ...func(*permissions.
 	for _, fn := range modify {
 		fn(compiledCfg)
 	}
-	m, err := seatbelt.Compile(ctx, compiledCfg)
+	m, err := seatbelt.CompileScoped(ctx, compiledCfg, scope)
 	if err != nil {
 		return nil, loc, err
 	}

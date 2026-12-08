@@ -35,7 +35,12 @@ type Matcher struct {
 //		cmdyaml.WithExpandMapping(os.Getenv))
 //	m, err := seatbelt.Compile(ctx, cfg)
 func Compile(ctx context.Context, cfg *permissions.Config) (*Matcher, error) {
-	policy, err := cmdperms.Compile(ctx, cfg)
+	return CompileScoped(ctx, cfg, cmdperms.Scope{})
+}
+
+// CompileScoped compiles cfg with optional action/parent-action scoping into a Matcher.
+func CompileScoped(ctx context.Context, cfg *permissions.Config, scope cmdperms.Scope) (*Matcher, error) {
+	policy, err := cmdperms.CompileScoped(ctx, cfg, scope)
 	if err != nil {
 		return nil, err
 	}

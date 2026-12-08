@@ -9,12 +9,16 @@
 // hooks of agent harnesses so that the commands an agent runs are confined by
 // the kernel rather than by a pattern match.
 //
-// The run subcommand is the enforcement point: it matches a command line
-// against the configuration, composes the profile the matched action
-// describes, applies it, and becomes the command. The hook subcommand answers
-// a PreToolUse hook by making the same decision and then rewriting the command
-// to run under run, which is what turns a decision a harness need not respect
-// into a policy the kernel does.
+// The exec subcommand replaces itself with the command under the composed
+// profile; the run subcommand runs the command as a child process, which lets
+// it stay alive alongside it to serve the local network proxy the matched
+// action's netacl rules are enforced by.
+//
+// The hook subcommand answers a PreToolUse hook by making the same decision and
+// then rewriting the command to run under run, which is what turns a decision a
+// harness need not respect into a policy the kernel does. It rewrites to run
+// rather than exec because a harness may hand it a command line with netacl
+// rules, and enforcing those needs a process left over to proxy them.
 package main
 
 import (
@@ -44,8 +48,17 @@ summary: |-
 commands:
   - name: run
     summary: |-
-      apply the policy for a command line and run it. The command is replaced by
-      itself under the composed profile, so its exit status and output are its own.
+      apply the policy for a command line and run it as a child process. If the
+      matched action has network ACLs, a local HTTP/CONNECT proxy is started
+      automatically unless disabled with --no-proxy.
+    arguments:
+      - <command>
+      - <arguments>...
+  - name: exec
+    summary: |-
+      apply the policy for a command line and replace this process with it. The
+      command is replaced by itself under the composed profile, so its exit
+      status and output are its own.
     arguments:
       - <command>
       - <arguments>...
@@ -102,9 +115,11 @@ func cli() *subcmd.CommandSetYAML {
 
 	cmd.Set("run").MustRunner(runCmd, &runFlags{})
 	cmd.Set("run").MustAppendPreHooks(cfgHook.Run)
+	cmd.Set("exec").MustRunner(execCmd, &ExecFlags{})
+	cmd.Set("exec").MustAppendPreHooks(cfgHook.Run)
 	cmd.Set("hook").MustRunner(hookCmd, &hookFlags{})
 	cmd.Set("hook").MustAppendPreHooks(cfgHook.Run)
-	cmd.Set("profile").MustRunner(profileCmd, &runFlags{})
+	cmd.Set("profile").MustRunner(profileCmd, &ExecFlags{})
 	cmd.Set("profile").MustAppendPreHooks(cfgHook.Run)
 	cmd.Set("install").MustRunner(installCmd, &installFlags{})
 	cmd.Set("helper").MustRunner(helperCmd, &helper.Flags{})
