@@ -19,7 +19,9 @@ import (
 	"path/filepath"
 
 	"cloudeng.io/cmdutil/flags"
+	"cloudeng.io/cmdutil/registry"
 	"cloudeng.io/encoding/json/jsonmsgs"
+	"cloudeng.io/file"
 	"cloudeng.io/logging/ctxlog"
 	"cloudeng.io/macos/keychain"
 	"cloudeng.io/macos/macosutils"
@@ -215,6 +217,21 @@ func (f WriteFlags) Config() (Config, error) {
 	return cfg, nil
 }
 
+// Options returns the plugins.Option values implied by this Config.
+func (pc Config) Options() ([]plugins.Option, error) {
+	binary, err := pc.locatePlugin()
+	if err != nil {
+		return nil, err
+	}
+	if len(binary) == 0 {
+		return []plugins.Option{plugins.WithDirectFS(pc.directFS())}, nil
+	}
+	return []plugins.Option{
+		plugins.WithPluginPath(binary),
+		plugins.WithPluginSpecific(pc),
+	}, nil
+}
+
 // DefaultConfigForReading returns a Config with default values
 // suitable for reading from the keychain.
 func DefaultConfigForReading() Config {
@@ -304,23 +321,21 @@ type FS interface {
 	WriteFileCtx(ctx context.Context, name string, data []byte, mode fs.FileMode) error
 }
 
-// FS returns the FS used to read and write keychain items. It locates the plugin
-// binary (see LookupPluginBinary); if found, access goes through the
-// out-of-process plugin. If the plugin binary is not found and OnlyUsePlugin is
-// false, it falls back to accessing the keychain directly, in-process — the same
-// access the plugin itself performs. "Not found" covers both a plugin that is
-// not on the PATH (exec.ErrNotFound) and an explicitly specified path that does
-// not exist (fs.ErrNotExist). If OnlyUsePlugin is true, a missing plugin is an
-// error, as is any other lookup failure.
-func (pc Config) FS(writable bool) (FS, error) {
-	binary, err := pc.locatePlugin()
-	if err != nil {
-		return nil, err
+// NewFS creates a keychain FS using the provided plugins options. It delegates
+// to plugins.NewFSWithOptions.
+func NewFS(opts ...plugins.Option) (FS, error) {
+	return plugins.NewFSWithOptions(opts...), nil
+}
+
+// NewKeychainFS implements keyscmd.KeychainFactory (registry.New[file.ReadWriteFileFS])
+// for macOS keychains. It converts plugins.Option and []plugins.Option
+// arguments from args using registry.ConvertAnyArgs and passes them to NewFS.
+func NewKeychainFS(_ context.Context, args ...any) (file.ReadWriteFileFS, error) {
+	opts := registry.ConvertAnyArgs[plugins.Option](args...)
+	for _, s := range registry.ConvertAnyArgs[[]plugins.Option](args...) {
+		opts = append(opts, s...)
 	}
-	if len(binary) == 0 {
-		return pc.directFS(), nil
-	}
-	return plugins.NewFS(binary, writable, pc), nil
+	return NewFS(opts...)
 }
 
 // locatePlugin returns the plugin binary to use, or an empty string if the

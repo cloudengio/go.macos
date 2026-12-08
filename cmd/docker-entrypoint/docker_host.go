@@ -32,7 +32,11 @@ func (dc dockerCmds) run(ctx context.Context, f any, args []string) error {
 		if err != nil {
 			return fmt.Errorf("failed to get keychain config from flags: %w", err)
 		}
-		fs, err := cfg.FS(false)
+		opts, err := cfg.Options()
+		if err != nil {
+			return fmt.Errorf("failed to get keychain options: %w", err)
+		}
+		fs, err := plugin.NewFS(opts...)
 		if err != nil {
 			return fmt.Errorf("failed to create keychain fs: %w", err)
 		}
