@@ -6,6 +6,8 @@ cloudeng.io/cicd v0.0.0-20261118164247-00ff6e0d0bfd h1:JZzyscEjQU2pmSfXYWiOT0S0A
 cloudeng.io/cicd v0.0.0-20261118164247-00ff6e0d0bfd/go.mod h1:pI98u5ytMFakWkLK2yrVvHyRlzcyYArBYA4xKR1vPj8=
 cloudeng.io/cmdutil v0.0.0-20261205014817-b1f044c4b977 h1:cYBnsk0yA6fPVphWzkFmiw0KG4pn2mpCJ6HoZyzawgc=
 cloudeng.io/cmdutil v0.0.0-20261205014817-b1f044c4b977/go.mod h1:UXcCsy7shWrCjX4bKhykHqk4N+Th1ryB7GnzAt09hsE=
+cloudeng.io/cmdutil v0.0.0-20261208174814-4989a46446af h1:AREWdfLq5Zj3ErlfGUd99bUz8rM2VHJpi6htcmAHhUc=
+cloudeng.io/cmdutil v0.0.0-20261208174814-4989a46446af/go.mod h1:mRnPIwf0ay5ODbTaF30sRZIQdda7GynFBGXZ+e8nc4Q=
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850 h1:gUar3YNqSdi+uvszdB44uBuutJnWWZX1lzAzlT/Y0IA=
 cloudeng.io/debug v0.0.0-20260527194618-4cb6d4558850/go.mod h1:MECwal0eFhXI3wixLVjNGnXohW4qGQRg+J68yQWmi9k=
 cloudeng.io/encoding v0.0.0-20261118164247-00ff6e0d0bfd h1:dX/dLNmB2+fCnDPXeEmHf0dbnwBSfqWhV7v4FEkpL+E=
@@ -20,8 +22,12 @@ cloudeng.io/logging v0.0.0-20261205014817-b1f044c4b977 h1:hT0glqwfuoTBaWxb0FrTlh
 cloudeng.io/logging v0.0.0-20261205014817-b1f044c4b977/go.mod h1:jMLEVhrVlzxya9df5e1q14kPxxOMnBxEejhV8QpMMKU=
 cloudeng.io/os v0.0.0-20261112002641-3f0b5fb85a24 h1:4tckE2lTofgnG2xJbIHptLNJr7hw53W1H6untYvOfZA=
 cloudeng.io/os v0.0.0-20261112002641-3f0b5fb85a24/go.mod h1:zWcJiC+IpdkQ7yiSk9d862e8lDBPF/l8kuOlldKjf7U=
+cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9 h1:Ma4HF1HinuhnBvgjOJkX/GIRLSEqnND4eIiF8ZkEhJY=
+cloudeng.io/os v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:ScIb5OJPF3t9UifZ9SOVX5xvpRIy0fg/p+W3TS/C0a4=
 cloudeng.io/security v0.0.0-20261112002641-3f0b5fb85a24 h1:WM+gYgpfr745X6K9ZHaCHeeGVAzCnTn87myEgxY+img=
 cloudeng.io/security v0.0.0-20261112002641-3f0b5fb85a24/go.mod h1:PuQ4skL3PHzldAXsx9RF3keG7wuLGUqvCgfSxQH23WM=
+cloudeng.io/security v0.0.0-20261208174814-4989a46446af h1:wRj8raAYGyvup9/h4DYPsfOvo69604NXnqsvK1waf0g=
+cloudeng.io/security v0.0.0-20261208174814-4989a46446af/go.mod h1:g53UBj7MKBgemUkdb1CHNdIw048Q7j5TIYqrFQXhA48=
 cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24 h1:QlpBAlEdig9e/n/9DtktxjJ/8Tra5EUlxlckYz53YQo=
 cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24/go.mod h1:OPhljfJZEGTRX5NpmWfijW/VBwzaqy4Wpt2ILV2NrPM=
 cloudeng.io/sys v0.0.0-20261205014817-b1f044c4b977 h1:yk1JCZT2NFO5itjBubH2R+DbPcgreLWPqG/7JH6szAw=
@@ -30,6 +36,8 @@ cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b h1:otn38p2Jnt/wSY3b4frIaX
 cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b/go.mod h1:8U06bDX6RVeRzivT66GHyvoY5rGB/CVOEH1duqmFcpc=
 cloudeng.io/types v0.0.0-20261205014817-b1f044c4b977 h1:pYRx4Ajf5bMIXk/x1jM3fKwvCsrB/cp6JcKSGVXWTDE=
 cloudeng.io/types v0.0.0-20261205014817-b1f044c4b977/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
+cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9 h1:mac+d3ITFXuZZO3dCvo234MFL4j7EeY3UQXQCgwDMmQ=
+cloudeng.io/types v0.0.0-20261207162947-d9f98b2bf7c9/go.mod h1:PWKCmFQwXGQKSeH6AlXwHfxUK227rTJs4FZKkMEACKE=
 cloudeng.io/vms v0.0.0-20261113223917-0169958b35e4 h1:RyWcEjCxY77MPhstp+QbNiaEOs3K5yfgqlYGG/nrDlQ=
 cloudeng.io/vms v0.0.0-20261113223917-0169958b35e4/go.mod h1:E3pXxF9McMpKlc6YaZUKRreE1C/okSz4q1F8bL58tq8=
 cloudeng.io/windows v0.0.0-20251203211350-c30caae1cc5e h1:88FLgbskFkcsZSgh3jncYqYBg1J2eLHGzmdp74APrCQ=

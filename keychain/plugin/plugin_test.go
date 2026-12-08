@@ -8,6 +8,7 @@ package plugin_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -22,7 +23,9 @@ import (
 	"testing"
 
 	"cloudeng.io/cmdutil/flags"
+	"cloudeng.io/cmdutil/registry"
 	"cloudeng.io/encoding/json/jsonmsgs"
+	"cloudeng.io/file"
 	"cloudeng.io/macos/keychain"
 	"cloudeng.io/macos/keychain/plugin"
 	"cloudeng.io/security/keys/keychain/plugins"
@@ -95,12 +98,16 @@ func TestPluginFlagsAndConfig(t *testing.T) {
 	}
 	// Locating the plugin binary is deferred to FS. With OnlyUsePlugin=false a
 	// missing plugin falls back to direct keychain access.
-	if _, err := cfg.FS(false); err != nil {
+	opts, err := cfg.Options()
+	if err != nil {
+		t.Fatalf("unexpected error from Options: %v", err)
+	}
+	if _, err := plugin.NewFS(opts...); err != nil {
 		t.Fatalf("expected fallback to direct keychain fs, got: %v", err)
 	}
 	// With OnlyUsePlugin, a missing plugin binary is an error.
 	cfg.OnlyUsePlugin = true
-	if _, err := cfg.FS(false); err == nil {
+	if _, err := cfg.Options(); err == nil {
 		t.Fatalf("expected an error for missing plugin binary, got nil")
 	}
 
@@ -130,7 +137,11 @@ func TestFSPluginFallback(t *testing.T) {
 
 				// OnlyUsePlugin=false falls back to direct, in-process keychain access.
 				OnlyUsePlugin: false}
-			got, err := cfg.FS(false)
+			opts, err := cfg.Options()
+			if err != nil {
+				t.Fatalf("expected fallback to direct keychain fs, got error: %v", err)
+			}
+			got, err := plugin.NewFS(opts...)
 			if err != nil {
 				t.Fatalf("expected fallback to direct keychain fs, got error: %v", err)
 			}
@@ -140,7 +151,7 @@ func TestFSPluginFallback(t *testing.T) {
 
 			// OnlyUsePlugin=true makes a missing plugin an error.
 			cfg.OnlyUsePlugin = true
-			if _, err := cfg.FS(false); !errors.Is(err, tc.want) {
+			if _, err := cfg.Options(); !errors.Is(err, tc.want) {
 				t.Fatalf("expected %v, got: %v", tc.want, err)
 			}
 		})
@@ -156,7 +167,7 @@ func TestFSPluginFallback(t *testing.T) {
 			Type:          keychain.KeychainAll,
 			OnlyUsePlugin: false,
 		}
-		if _, err := cfg.FS(false); err == nil {
+		if _, err := cfg.Options(); err == nil {
 			t.Fatalf("expected error for non-executable binary, got nil")
 		}
 	})
@@ -380,12 +391,16 @@ func TestReadFlags(t *testing.T) {
 	}
 	// Locating the plugin binary is deferred to FS. With OnlyUsePlugin=false a
 	// missing plugin falls back to direct keychain access.
-	if _, err := cfg.FS(false); err != nil {
+	opts, err := cfg.Options()
+	if err != nil {
+		t.Fatalf("unexpected error from Options: %v", err)
+	}
+	if _, err := plugin.NewFS(opts...); err != nil {
 		t.Fatalf("expected fallback to direct keychain fs, got: %v", err)
 	}
 	// With OnlyUsePlugin, a missing plugin binary is an error.
 	cfg.OnlyUsePlugin = true
-	if _, err := cfg.FS(false); err == nil {
+	if _, err := cfg.Options(); err == nil {
 		t.Fatalf("expected an error for missing plugin binary, got nil")
 	}
 }
@@ -406,5 +421,34 @@ func TestLocateKeychainBinaryInAppBundle(t *testing.T) {
 	t.Setenv("PATH", "")
 	if _, _, err := plugin.LocateKeychainBinaryInAppBundle("NonExistent.app", "tool"); err == nil || !errors.Is(err, exec.ErrNotFound) {
 		t.Errorf("expected exec.ErrNotFound with empty PATH, got: %v", err)
+	}
+}
+
+func TestNewKeychainFS(t *testing.T) {
+	reg := &registry.T[file.ReadWriteFileFS]{}
+	reg.Register("macos", plugin.NewKeychainFS)
+
+	fn := reg.Get("macos")
+	if fn == nil {
+		t.Fatal("expected macos factory to be registered")
+	}
+
+	ctx := context.Background()
+
+	if fs, err := fn(ctx); err != nil || fs == nil {
+		t.Fatalf("NewKeychainFS() = (%v, %v), want non-nil FS and nil error", fs, err)
+	}
+
+	cfg := plugin.Config{
+		Type:      keychain.KeychainAll,
+		WriteType: keychain.KeychainFileBased,
+		Direct:    true,
+	}
+	opts, err := cfg.Options()
+	if err != nil {
+		t.Fatalf("cfg.Options() failed: %v", err)
+	}
+	if fs, err := fn(ctx, opts, plugins.WithWritable(true), plugins.WithArgs("--verbose")); err != nil || fs == nil {
+		t.Fatalf("NewKeychainFS(opts, WithWritable, WithArgs) = (%v, %v), want non-nil FS and nil error", fs, err)
 	}
 }

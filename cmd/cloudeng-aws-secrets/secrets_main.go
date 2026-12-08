@@ -91,7 +91,11 @@ func (sc secretsCmd) config(ctx context.Context, writeable bool, fv Flags) (cont
 		if err != nil {
 			return ctx, nil, fmt.Errorf("failed to get keychain config from flags: %w", err)
 		}
-		kcFS, err := kcCfg.FS(false)
+		kcOpts, err := kcCfg.Options()
+		if err != nil {
+			return ctx, nil, fmt.Errorf("failed to get keychain options: %w", err)
+		}
+		kcFS, err := plugin.NewFS(kcOpts...)
 		if err != nil {
 			return ctx, nil, fmt.Errorf("failed to create keychain fs: %w", err)
 		}

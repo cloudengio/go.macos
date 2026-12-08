@@ -137,7 +137,11 @@ func (pluginCmd) getReadFS(ctx context.Context, fl plugin.ReadFlags, item string
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config from flags: %w", err)
 	}
-	fs, err := cfg.FS(false)
+	opts, err := cfg.Options()
+	if err != nil {
+		return nil, err
+	}
+	fs, err := plugin.NewFS(opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +167,11 @@ func (pluginCmd) getWriteFS(ctx context.Context, fl plugin.WriteFlags, item stri
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config from flags: %w", err)
 	}
-	fs, err := cfg.FS(true)
+	opts, err := cfg.Options()
+	if err != nil {
+		return nil, err
+	}
+	fs, err := plugin.NewFS(append(opts, plugins.WithWritable(true))...)
 	if err != nil {
 		return nil, err
 	}
