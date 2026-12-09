@@ -2,42 +2,44 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Package cmdutils provides helpers for command-line tools running on macOS,
+// Package cmdutil provides helpers for command-line tools running on macOS,
 // including pre-hook helpers for creating and storing read-only and read/write
-// keychain filesystems in a context.
-package cmdutils
+// keychain filesystems in a context. The keychain filesystems are stored
+// using cloudeng.io/cmdutil/keys/keyscmd so that they are accessible to
+// commands that are agnostic of the keychain backend.
+package cmdutil
 
 import (
 	"context"
 
+	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/file"
 )
 
-type readOnlyKeychainFSKey struct{}
-type readWriteKeychainFSKey struct{}
-
 // ContextWithReadOnlyKeychainFS returns a new context carrying the provided
-// read-only keychain filesystem.
+// read-only keychain filesystem. It is equivalent to
+// keyscmd.ContextWithReadOnlyKeychainFS.
 func ContextWithReadOnlyKeychainFS(ctx context.Context, fs file.ReadFileFS) context.Context {
-	return context.WithValue(ctx, readOnlyKeychainFSKey{}, fs)
+	return keyscmd.ContextWithReadOnlyKeychainFS(ctx, fs)
 }
 
 // ReadOnlyKeychainFSFromContext returns the read-only keychain filesystem
-// stored in ctx, if any.
+// stored in ctx, if any. It is equivalent to
+// keyscmd.ReadOnlyKeychainFSFromContext.
 func ReadOnlyKeychainFSFromContext(ctx context.Context) (file.ReadFileFS, bool) {
-	fs, ok := ctx.Value(readOnlyKeychainFSKey{}).(file.ReadFileFS)
-	return fs, ok && fs != nil
+	return keyscmd.ReadOnlyKeychainFSFromContext(ctx)
 }
 
 // ContextWithReadWriteKeychainFS returns a new context carrying the provided
-// read/write keychain filesystem.
+// read/write keychain filesystem. It is equivalent to
+// keyscmd.ContextWithReadWriteKeychainFS.
 func ContextWithReadWriteKeychainFS(ctx context.Context, fs file.ReadWriteFileFS) context.Context {
-	return context.WithValue(ctx, readWriteKeychainFSKey{}, fs)
+	return keyscmd.ContextWithReadWriteKeychainFS(ctx, fs)
 }
 
 // ReadWriteKeychainFSFromContext returns the read/write keychain filesystem
-// stored in ctx, if any.
+// stored in ctx, if any. It is equivalent to
+// keyscmd.ReadWriteKeychainFSFromContext.
 func ReadWriteKeychainFSFromContext(ctx context.Context) (file.ReadWriteFileFS, bool) {
-	fs, ok := ctx.Value(readWriteKeychainFSKey{}).(file.ReadWriteFileFS)
-	return fs, ok && fs != nil
+	return keyscmd.ReadWriteKeychainFSFromContext(ctx)
 }

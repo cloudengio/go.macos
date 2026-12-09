@@ -4,13 +4,13 @@
 
 //go:build darwin
 
-package cmdutils_test
+package cmdutil_test
 
 import (
 	"context"
 	"testing"
 
-	"cloudeng.io/macos/cmdutils"
+	"cloudeng.io/macos/cmdutil"
 	"cloudeng.io/macos/keychain"
 	"cloudeng.io/macos/keychain/plugin"
 )
@@ -23,19 +23,19 @@ func TestWithKeychainFS(t *testing.T) {
 		Direct:    true,
 	}
 
-	ctx, err := cmdutils.WithKeychainFS(ctx, cfg)
+	ctx, err := cmdutil.WithKeychainFS(ctx, cfg)
 	if err != nil {
 		t.Fatalf("WithKeychainFS failed: %v", err)
 	}
 
-	if ro, ok := cmdutils.ReadOnlyKeychainFSFromContext(ctx); !ok || ro == nil {
+	if ro, ok := cmdutil.ReadOnlyKeychainFSFromContext(ctx); !ok || ro == nil {
 		t.Fatalf("ReadOnlyKeychainFSFromContext = (%v, %v), want non-nil, true", ro, ok)
 	}
-	if rw, ok := cmdutils.ReadWriteKeychainFSFromContext(ctx); !ok || rw == nil {
+	if rw, ok := cmdutil.ReadWriteKeychainFSFromContext(ctx); !ok || rw == nil {
 		t.Fatalf("ReadWriteKeychainFSFromContext = (%v, %v), want non-nil, true", rw, ok)
 	}
 
-	hook := cmdutils.KeychainPreHook("", cfg)
+	hook := cmdutil.KeychainPreHook("", cfg)
 	hCtx, id, post, err := hook(context.Background())
 	if err != nil {
 		t.Fatalf("KeychainPreHook failed: %v", err)
@@ -46,10 +46,10 @@ func TestWithKeychainFS(t *testing.T) {
 	if post == nil {
 		t.Fatal("expected non-nil postHook")
 	}
-	if _, ok := cmdutils.ReadOnlyKeychainFSFromContext(hCtx); !ok {
+	if _, ok := cmdutil.ReadOnlyKeychainFSFromContext(hCtx); !ok {
 		t.Fatal("expected read-only keychain FS from KeychainPreHook")
 	}
-	if _, ok := cmdutils.ReadWriteKeychainFSFromContext(hCtx); !ok {
+	if _, ok := cmdutil.ReadWriteKeychainFSFromContext(hCtx); !ok {
 		t.Fatal("expected read/write keychain FS from KeychainPreHook")
 	}
 }

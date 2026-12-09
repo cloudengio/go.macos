@@ -4,11 +4,12 @@
 
 //go:build darwin
 
-package cmdutils
+package cmdutil
 
 import (
 	"context"
 
+	"cloudeng.io/cmdutil/keys/keyscmd"
 	"cloudeng.io/cmdutil/subcmd"
 	"cloudeng.io/macos/keychain/plugin"
 	"cloudeng.io/security/keys/keychain/plugins"
@@ -38,9 +39,7 @@ func WithKeychainFS(ctx context.Context, cfg plugin.Config) (context.Context, er
 		return ctx, err
 	}
 
-	ctx = ContextWithReadOnlyKeychainFS(ctx, roFS)
-	ctx = ContextWithReadWriteKeychainFS(ctx, rwFS)
-	return ctx, nil
+	return keyscmd.ContextWithKeychainFS(ctx, roFS, rwFS), nil
 }
 
 // KeychainPreHook returns a subcmd.PreHook that calls WithKeychainFS with cfg.

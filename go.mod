@@ -3,16 +3,16 @@ module cloudeng.io/macos
 go 1.27.4
 
 require (
-	cloudeng.io/algo v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/algo v0.0.0-20261209054914-7a5e8300b957
 	cloudeng.io/aws v0.0.0-20261113223917-0169958b35e4
 	cloudeng.io/cicd v0.0.0-20261123235553-076c9b54dc11
-	cloudeng.io/cmdutil v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/cmdutil v0.0.0-20261209054914-7a5e8300b957
 	cloudeng.io/encoding v0.0.0-20261208174814-4989a46446af
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
-	cloudeng.io/file v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/file v0.0.0-20261209054914-7a5e8300b957
 	cloudeng.io/linux v0.0.0-20261023180431-d097b266b2f7
-	cloudeng.io/logging v0.0.0-20261208174814-4989a46446af
-	cloudeng.io/os v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/logging v0.0.0-20261209054914-7a5e8300b957
+	cloudeng.io/os v0.0.0-20261209054914-7a5e8300b957
 	cloudeng.io/security v0.0.0-20261208174814-4989a46446af
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/vms v0.0.0-20261208174814-4989a46446af
@@ -20,16 +20,16 @@ require (
 	github.com/aws/smithy-go v1.29.0
 	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6
 	github.com/cloudengio/keyctl v0.0.0-20251205212509-b187ca61e8c2
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	gopkg.in/yaml.v3 v3.0.1
 	howett.net/plist v1.0.1
 )
 
 require (
-	cloudeng.io/net v0.0.0-20261208174814-4989a46446af // indirect
+	cloudeng.io/net v0.0.0-20261209054914-7a5e8300b957 // indirect
 	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24 // indirect
-	cloudeng.io/sys v0.0.0-20261208174814-4989a46446af // indirect
-	cloudeng.io/types v0.0.0-20261208174814-4989a46446af // indirect
+	cloudeng.io/sys v0.0.0-20261209054914-7a5e8300b957 // indirect
+	cloudeng.io/types v0.0.0-20261209054914-7a5e8300b957 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.49.1 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.29 // indirect
