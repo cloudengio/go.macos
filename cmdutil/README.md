@@ -1,10 +1,10 @@
-# Package [cloudeng.io/macos/cmdutils](https://pkg.go.dev/cloudeng.io/macos/cmdutils?tab=doc)
+# Package [cloudeng.io/macos/cmdutil](https://pkg.go.dev/cloudeng.io/macos/cmdutil?tab=doc)
 
 ```go
-import cloudeng.io/macos/cmdutils
+import cloudeng.io/macos/cmdutil
 ```
 
-Package cmdutils provides helpers for command-line tools running on macOS,
+Package cmdutil provides helpers for command-line tools running on macOS,
 including pre-hook helpers for creating and storing read-only and read/write
 keychain filesystems in a context. The keychain filesystems are stored using
 cloudeng.io/cmdutil/keys/keyscmd so that they are accessible to commands

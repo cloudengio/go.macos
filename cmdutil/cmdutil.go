@@ -2,12 +2,12 @@
 // Use of this source code is governed by the Apache-2.0
 // license that can be found in the LICENSE file.
 
-// Package cmdutils provides helpers for command-line tools running on macOS,
+// Package cmdutil provides helpers for command-line tools running on macOS,
 // including pre-hook helpers for creating and storing read-only and read/write
 // keychain filesystems in a context. The keychain filesystems are stored
 // using cloudeng.io/cmdutil/keys/keyscmd so that they are accessible to
 // commands that are agnostic of the keychain backend.
-package cmdutils
+package cmdutil
 
 import (
 	"context"

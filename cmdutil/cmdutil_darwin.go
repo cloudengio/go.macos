@@ -4,7 +4,7 @@
 
 //go:build darwin
 
-package cmdutils
+package cmdutil
 
 import (
 	"context"
