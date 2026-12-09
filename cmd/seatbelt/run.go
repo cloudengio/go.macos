@@ -10,19 +10,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"cloudeng.io/cmdutil/flags"
 	"cloudeng.io/cmdutil/permissions"
-	"cloudeng.io/macos/cmd/seatbelt/internal/netproxy"
 	"cloudeng.io/macos/machutils/seatbelt"
 	"cloudeng.io/macos/machutils/seatbelt/cmdperms"
 	"cloudeng.io/macos/machutils/seatbelt/sbexec"
 	"cloudeng.io/macos/machutils/seatbelt/sbpl"
+	"cloudeng.io/webapp/webproxy"
 )
 
 // ExecFlags are the flags shared by exec, run, and profile.
@@ -194,17 +196,17 @@ func runConfined(ctx context.Context, fl *runFlags, args []string) (int, error) 
 	env := dec.Env()
 	var extraAllow []string
 	if acls := dec.NetACLs(); len(acls) > 0 && !fl.NoProxy {
-		srv, err := netproxy.Start(permissions.MergeNetworkACLs(acls...))
+		port, stopProxy, err := startWebProxy(ctx, acls...)
 		if err != nil {
 			return 0, fmt.Errorf("starting network proxy: %w", err)
 		}
-		defer func() { _ = srv.Close() }()
-		netFrag, err := sbpl.NetworkOutboundTCP(fmt.Sprintf("localhost:%d", srv.Port()))
+		defer stopProxy()
+		netFrag, err := sbpl.NetworkOutboundTCP(fmt.Sprintf("localhost:%d", port))
 		if err != nil {
 			return 0, err
 		}
 		extraAllow = append(extraAllow, netFrag)
-		env = withProxyEnv(env, srv.URL())
+		env = withProxyEnv(env, fmt.Sprintf("http://127.0.0.1:%d", port))
 	}
 	profile, err := cmdperms.Profile(argv, dec, extraAllow...)
 	if err != nil {
@@ -222,6 +224,55 @@ func runConfined(ctx context.Context, fl *runFlags, args []string) (int, error) 
 	cmd.Stderr = os.Stderr
 	cmd.Env = env
 	return exitCode(sbexec.Run(profile, cmd))
+}
+
+func startWebProxy(ctx context.Context, acls ...permissions.NetworkACLConfig) (int, func(), error) {
+	proxyCtx, cancel := context.WithCancel(ctx)
+	srv, err := webproxy.NewServer(proxyCtx, policyConfigFromNetACLs(acls...))
+	if err != nil {
+		cancel()
+		return 0, nil, err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		cancel()
+		return 0, nil, err
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		cancel()
+		return 0, nil, fmt.Errorf("unexpected listener address %T", ln.Addr())
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = srv.Serve(proxyCtx, ln, nil)
+	}()
+	return tcpAddr.Port, func() {
+		cancel()
+		wg.Wait()
+	}, nil
+}
+
+func policyConfigFromNetACLs(acls ...permissions.NetworkACLConfig) webproxy.PolicyConfig {
+	merged := permissions.MergeNetworkACLs(acls...)
+	return webproxy.PolicyConfig{
+		AllowDomains:     merged.Domains.Allow,
+		DenyDomains:      merged.Domains.Deny,
+		AllowIPs:         merged.IPs.Allow,
+		DenyIPs:          merged.IPs.Deny,
+		AllowPorts:       merged.Ports.Allow,
+		DenyPorts:        merged.Ports.Deny,
+		AllowURLPrefixes: merged.URLs.AllowPrefixes,
+		DenyURLPrefixes:  merged.URLs.DenyPrefixes,
+		AllowURLRegexps:  merged.URLs.AllowRegexps,
+		DenyURLRegexps:   merged.URLs.DenyRegexps,
+		AllowPrivateIPs:  merged.IPs.AllowPrivate,
+		AllowRawIPs:      merged.IPs.AllowRaw,
+		AllowAll:         merged.Domains.AllowAll || merged.IPs.AllowAll,
+	}
 }
 
 // proxyEnvKeys are the variables set to the local proxy.
