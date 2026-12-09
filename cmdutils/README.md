@@ -6,22 +6,26 @@ import cloudeng.io/macos/cmdutils
 
 Package cmdutils provides helpers for command-line tools running on macOS,
 including pre-hook helpers for creating and storing read-only and read/write
-keychain filesystems in a context.
+keychain filesystems in a context. The keychain filesystems are stored using
+cloudeng.io/cmdutil/keys/keyscmd so that they are accessible to commands
+that are agnostic of the keychain backend.
 
 ## Functions
 ### Func ContextWithReadOnlyKeychainFS
 ```go
 func ContextWithReadOnlyKeychainFS(ctx context.Context, fs file.ReadFileFS) context.Context
 ```
-ContextWithReadOnlyKeychainFS returns a new context carrying the provided
-read-only keychain filesystem.
+ContextWithReadOnlyKeychainFS returns a new context carrying
+the provided read-only keychain filesystem. It is equivalent to
+keyscmd.ContextWithReadOnlyKeychainFS.
 
 ### Func ContextWithReadWriteKeychainFS
 ```go
 func ContextWithReadWriteKeychainFS(ctx context.Context, fs file.ReadWriteFileFS) context.Context
 ```
-ContextWithReadWriteKeychainFS returns a new context carrying the provided
-read/write keychain filesystem.
+ContextWithReadWriteKeychainFS returns a new context carrying
+the provided read/write keychain filesystem. It is equivalent to
+keyscmd.ContextWithReadWriteKeychainFS.
 
 ### Func KeychainPreHook
 ```go
@@ -33,15 +37,17 @@ KeychainPreHook returns a subcmd.PreHook that calls WithKeychainFS with cfg.
 ```go
 func ReadOnlyKeychainFSFromContext(ctx context.Context) (file.ReadFileFS, bool)
 ```
-ReadOnlyKeychainFSFromContext returns the read-only keychain filesystem
-stored in ctx, if any.
+ReadOnlyKeychainFSFromContext returns the read-only keychain
+filesystem stored in ctx, if any. It is equivalent to
+keyscmd.ReadOnlyKeychainFSFromContext.
 
 ### Func ReadWriteKeychainFSFromContext
 ```go
 func ReadWriteKeychainFSFromContext(ctx context.Context) (file.ReadWriteFileFS, bool)
 ```
-ReadWriteKeychainFSFromContext returns the read/write keychain filesystem
-stored in ctx, if any.
+ReadWriteKeychainFSFromContext returns the read/write
+keychain filesystem stored in ctx, if any. It is equivalent to
+keyscmd.ReadWriteKeychainFSFromContext.
 
 ### Func WithKeychainFS
 ```go
