@@ -5,15 +5,13 @@
 package buildtools
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"strings"
 	"time"
+
+	"cloudeng.io/cmdutil/cmdrunner"
 )
 
 // StepRunnerOption configures a StepRunner.
@@ -66,49 +64,53 @@ func (r *StepRunner) AddSteps(steps ...Step) *StepRunner {
 	return r
 }
 
+// StepResult captures the outcome of a single Step, backed by cmdrunner.Result.
 type StepResult struct {
-	executable string
-	args       []string
-	output     []byte
-	err        error
-	duration   time.Duration
+	res cmdrunner.Result
 }
 
 func NewStepResult(executable string, args []string, output []byte, err error) StepResult {
 	return StepResult{
-		executable: executable,
-		args:       args,
-		output:     output,
-		err:        err,
+		res: cmdrunner.Result{
+			Spec: cmdrunner.Spec{
+				Name: executable,
+				Args: args,
+			},
+			Stdout: output,
+			Err:    err,
+		},
 	}
 }
 
 func (le *StepResult) Executable() string {
-	return le.executable
+	return le.res.Spec.Name
 }
 
 func (le *StepResult) Args() []string {
-	return le.args
+	return le.res.Spec.Args
 }
 
 func (le *StepResult) CommandLine() string {
-	return formatCmdLine(le.executable, le.args)
+	return le.res.CommandLine()
 }
 
 func (le *StepResult) Output() string {
-	return string(le.output)
+	if len(le.res.Stderr) == 0 {
+		return le.res.Output()
+	}
+	return string(le.res.Stdout) + string(le.res.Stderr)
 }
 
 func (le *StepResult) String() string {
-	return formatResult(le.executable, le.args, le.output, le.err)
+	return le.res.String()
 }
 
 func (le *StepResult) Error() error {
-	return le.err
+	return le.res.Err
 }
 
 func (le *StepResult) Duration() time.Duration {
-	return le.duration
+	return le.res.Duration
 }
 
 // RunResult captures the outcome of running the steps.
@@ -173,9 +175,10 @@ func WithCommandTiming(timing bool) CommandRunnerOption {
 	}
 }
 
-// CommandRunner executes system commands.
+// CommandRunner executes system commands via cmdrunner.Executor.
 type CommandRunner struct {
-	options commandRunnerOptions
+	options  commandRunnerOptions
+	executor cmdrunner.Executor
 }
 
 // NewCommandRunner creates a new CommandRunner with the provided options.
@@ -184,7 +187,23 @@ func NewCommandRunner(opts ...CommandRunnerOption) *CommandRunner {
 	for _, opt := range opts {
 		opt(&options)
 	}
-	return &CommandRunner{options: options}
+	var exec cmdrunner.Executor
+	if options.dryRun {
+		exec = cmdrunner.NewDryRunExecutor(nil)
+	} else {
+		var execOpts []cmdrunner.OSExecutorOption
+		if options.stdout != nil {
+			execOpts = append(execOpts, cmdrunner.WithDefaultStdout(options.stdout))
+		}
+		if options.stderr != nil {
+			execOpts = append(execOpts, cmdrunner.WithDefaultStderr(options.stderr))
+		}
+		exec = cmdrunner.NewOSExecutor(execOpts...)
+	}
+	return &CommandRunner{
+		options:  options,
+		executor: exec,
+	}
 }
 
 // WithStdout configures the CommandRunner to write standard output to the provided io.Writer.
@@ -205,78 +224,28 @@ func (r *CommandRunner) DryRun() bool {
 	return r.options.dryRun
 }
 
-// formatCmdLine formats a command and its arguments into a single string.
-func formatCmdLine(name string, args []string) string {
-	var out strings.Builder
-	out.WriteString(name)
-	out.WriteRune(' ')
-	for _, arg := range args {
-		if strings.ContainsAny(arg, " \t\n\"'") {
-			arg = fmt.Sprintf("%q", arg)
-		}
-		out.WriteString(arg)
-		out.WriteRune(' ')
-	}
-	return out.String()
-}
-
-func formatResult(name string, args []string, input []byte, err error) string {
-	scanner := bufio.NewScanner(bytes.NewReader(input))
-	var out strings.Builder
-	out.WriteString(formatCmdLine(name, args))
-	if err != nil {
-		out.WriteString(" : ")
-		out.WriteString(err.Error())
-	}
-	out.WriteRune('\n')
-	for scanner.Scan() {
-		out.WriteString("  ")
-		out.WriteString(scanner.Text())
-		out.WriteRune('\n')
-	}
-	return out.String()
-}
-
 // Run executes the specified command with arguments and returns the combined output and any error encountered.
 func (r *CommandRunner) Run(ctx context.Context, name string, args ...string) (StepResult, error) {
-	if r.options.dryRun {
-		return StepResult{executable: name, args: args}, nil
-	}
-	start := time.Now()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = CWDFromContext(ctx)
-	var buf bytes.Buffer
-	var stdout io.Writer = &buf
-	var stderr io.Writer = &buf
-	if r.options.stdout != nil {
-		stdout = io.MultiWriter(&buf, r.options.stdout)
-	}
-	if r.options.stderr != nil {
-		stderr = io.MultiWriter(&buf, r.options.stderr)
-	}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	err := cmd.Run()
-	output := buf.Bytes()
-	return StepResult{executable: name, args: args, output: output, duration: time.Since(start), err: err}, err
+	res, err := r.executor.Exec(ctx, cmdrunner.Spec{
+		Name: name,
+		Args: args,
+		Dir:  CWDFromContext(ctx),
+	})
+	return StepResult{res: res}, err
 }
 
 func (r *CommandRunner) WriteFile(ctx context.Context, path string, data []byte, perm uint32) (string, error) {
 	if r.options.dryRun {
 		return fmt.Sprintf("write %d bytes to %q with perm %o", len(data), path, perm), nil
 	}
-	cmd := exec.CommandContext(ctx, "tee", path)
-	if r.options.stdout != nil {
-		cmd.Stdout = r.options.stdout
-	}
-	if r.options.stderr != nil {
-		cmd.Stderr = r.options.stderr
-	}
-	cmd.Stdin = bytes.NewReader(data)
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	if err := exec.CommandContext(ctx, "chmod", fmt.Sprintf("%o", perm), path).Run(); err != nil { //nolint:gosec // G204
+	c := cmdrunner.New(cmdrunner.WithExecutor(r.executor)).
+		RunSpec(ctx, cmdrunner.Spec{
+			Name:  "tee",
+			Args:  []string{path},
+			Stdin: data,
+		}).
+		Run(ctx, "chmod", fmt.Sprintf("%o", perm), path)
+	if err := c.Err(); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("wrote %d bytes to %q with perm %o", len(data), path, perm), nil
@@ -295,23 +264,21 @@ func (s stepFunc) Run(ctx context.Context, cmdRunner *CommandRunner) (StepResult
 
 func NoopStep(detail string) Step {
 	return StepFunc(func(_ context.Context, _ *CommandRunner) (StepResult, error) {
-		return StepResult{executable: "noop: " + detail}, nil
+		return StepResult{res: cmdrunner.Result{Spec: cmdrunner.Spec{Name: "noop: " + detail}}}, nil
 	})
 }
 
 func ErrorStep(err error, cmd string, args ...string) Step {
 	return StepFunc(func(_ context.Context, _ *CommandRunner) (StepResult, error) {
-		return StepResult{executable: cmd, args: args, err: err}, err
+		return NewStepResult(cmd, args, nil, err), err
 	})
 }
-
-type cwdKey struct{}
 
 // ContextWithCWD returns a new context with the specified current
 // working directory. CommandRunner will use this directory for
 // executing commands.
 func ContextWithCWD(ctx context.Context, cwd string) context.Context {
-	return context.WithValue(ctx, cwdKey{}, cwd)
+	return cmdrunner.ContextWithDir(ctx, cwd)
 }
 
 var processCWD string
@@ -332,9 +299,8 @@ func init() {
 // was initialized or if another package that was initialized earlier has
 // changed the current working directory of the process.
 func CWDFromContext(ctx context.Context) string {
-	cwd, ok := ctx.Value(cwdKey{}).(string)
-	if !ok {
-		return processCWD
+	if cwd := cmdrunner.DirFromContext(ctx); cwd != "" {
+		return cwd
 	}
-	return cwd
+	return processCWD
 }
