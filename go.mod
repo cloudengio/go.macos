@@ -5,18 +5,18 @@ go 1.27.4
 require (
 	cloudeng.io/algo v0.0.0-20261210203704-21556aa4465e
 	cloudeng.io/aws v0.0.0-20261113223917-0169958b35e4
-	cloudeng.io/cicd v0.0.0-20261123235553-076c9b54dc11
-	cloudeng.io/cmdutil v0.0.0-20261209054914-7a5e8300b957
-	cloudeng.io/encoding v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/cicd v0.0.0-20261210230930-795a3232599c
+	cloudeng.io/cmdutil v0.0.0-20261210230930-795a3232599c
+	cloudeng.io/encoding v0.0.0-20261210230930-795a3232599c
 	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
-	cloudeng.io/file v0.0.0-20261209054914-7a5e8300b957
+	cloudeng.io/file v0.0.0-20261210230930-795a3232599c
 	cloudeng.io/linux v0.0.0-20261023180431-d097b266b2f7
 	cloudeng.io/logging v0.0.0-20261209054914-7a5e8300b957
-	cloudeng.io/os v0.0.0-20261209054914-7a5e8300b957
-	cloudeng.io/security v0.0.0-20261208174814-4989a46446af
+	cloudeng.io/os v0.0.0-20261210230930-795a3232599c
+	cloudeng.io/security v0.0.0-20261210230930-795a3232599c
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/vms v0.0.0-20261208174814-4989a46446af
-	cloudeng.io/webapp v0.0.0-20261208045213-ed9066ad97bf
+	cloudeng.io/vms v0.0.0-20261210230930-795a3232599c
+	cloudeng.io/webapp v0.0.0-20261210200013-b1c39fbc9ab3
 	github.com/aws/smithy-go v1.29.0
 	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6
 	github.com/cloudengio/keyctl v0.0.0-20251205212509-b187ca61e8c2
