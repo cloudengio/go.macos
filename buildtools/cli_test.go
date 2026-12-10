@@ -119,7 +119,7 @@ func TestStepRunner(t *testing.T) {
 	if err := results.Error(); err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
-	if got, want := results[0].CommandLine(), "echo hello "; got != want {
+	if got, want := results[0].CommandLine(), "echo hello"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
