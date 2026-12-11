@@ -66,6 +66,15 @@ pluginBundle and pluginBinary default to DefaultKeyChainAppBundle,
 DefaultKeyChainPluginBundle and DefaultPluginBinary respectively if not
 specified.
 
+### Func NewKeychainFS
+```go
+func NewKeychainFS(_ context.Context, args ...any) (file.ReadWriteFileFS, error)
+```
+NewKeychainFS implements keyscmd.KeychainFactory
+(registry.New[file.ReadWriteFileFS]) for macOS keychains. It converts
+plugins.Option and []plugins.Option arguments from args using
+registry.ConvertAnyArgs and passes them to NewFS.
+
 ### Func NewRequest
 ```go
 func NewRequest(keyname string, cfg Config) (plugins.Request, error)
@@ -139,16 +148,9 @@ reading from the keychain.
 ### Methods
 
 ```go
-func (pc Config) FS(writable bool) (FS, error)
+func (pc Config) Options() ([]plugins.Option, error)
 ```
-FS returns the FS used to read and write keychain items. It locates the
-plugin binary (see LookupPluginBinary); if found, access goes through the
-out-of-process plugin. If the plugin binary is not found and OnlyUsePlugin
-is false, it falls back to accessing the keychain directly, in-process — the
-same access the plugin itself performs. "Not found" covers both a plugin
-that is not on the PATH (exec.ErrNotFound) and an explicitly specified path
-that does not exist (fs.ErrNotExist). If OnlyUsePlugin is true, a missing
-plugin is an error, as is any other lookup failure.
+Options returns the plugins.Option values implied by this Config.
 
 
 ```go
@@ -198,6 +200,16 @@ FS reads and writes keychain items. It is implemented both by the
 out-of-process plugin (plugins.FS) and by direct, in-process keychain access
 (keychain.T). It is a superset of file.ReadFileFS, so it can be passed to
 APIs such as keys.ReadYAML.
+
+### Functions
+
+```go
+func NewFS(opts ...plugins.Option) (FS, error)
+```
+NewFS creates a keychain FS using the provided plugins options. It delegates
+to plugins.NewFSWithOptions.
+
+
 
 
 ### Type KeychainFlags

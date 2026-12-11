@@ -14,6 +14,7 @@ require (
 	cloudeng.io/logging v0.0.0-20261209054914-7a5e8300b957
 	cloudeng.io/os v0.0.0-20261210230930-795a3232599c
 	cloudeng.io/security v0.0.0-20261210230930-795a3232599c
+	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24
 	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
 	cloudeng.io/vms v0.0.0-20261210230930-795a3232599c
 	cloudeng.io/webapp v0.0.0-20261210200013-b1c39fbc9ab3
@@ -27,7 +28,6 @@ require (
 
 require (
 	cloudeng.io/net v0.0.0-20261209054914-7a5e8300b957 // indirect
-	cloudeng.io/sync v0.0.12-0.20261112002641-3f0b5fb85a24 // indirect
 	cloudeng.io/sys v0.0.0-20261210203704-21556aa4465e // indirect
 	cloudeng.io/types v0.0.0-20261210203704-21556aa4465e // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
