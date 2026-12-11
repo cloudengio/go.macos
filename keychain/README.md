@@ -182,6 +182,20 @@ flags are named after them can report the error against the offending flag.
 
 
 
+### Type NoteStore
+```go
+type NoteStore interface {
+	ReadSecureNote(service string) ([]byte, error)
+	WriteSecureNote(service string, data []byte) error
+	UpdateSecureNote(service string, data []byte) error
+	DeleteSecureNote(service string) error
+	Query(filter Filter) ([]Attributes, error)
+}
+```
+NoteStore defines the keychain operations used by Store. *T implements
+NoteStore.
+
+
 ### Type Option
 ```go
 type Option func(o *options)
@@ -275,6 +289,116 @@ keychain.
 func NewReadonly(typ Type, account string, opts ...Option) SecureNoteReader
 ```
 NewReadonly creates a new readonly Keychain.
+
+
+
+
+### Type Store
+```go
+type Store struct {
+	// contains filtered or unexported fields
+}
+```
+Store is an objstore.Store and objstore.Lister backed by macOS keychain
+secure notes. Each key is stored as one secure note whose service name is
+"<prefix>/<key>", or "<key>" if prefix is empty.
+
+The keychain has no conditional write, so the atomicity that objstore.Store
+requires comes from an objstore.Locker held for the whole of each operation:
+by default the advisory file locks of objstore.NewFileLocker, which make
+the guarantees hold across every process on the host that uses the same lock
+directory (see WithStoreLockDir and WithStoreLocker). They do not extend to
+a program that writes the same items without taking the lock, including the
+Keychain Access application.
+
+Versions are derived from an object's contents, see objstore.ContentVersion.
+
+### Functions
+
+```go
+func NewStore(kc NoteStore, prefix string, opts ...StoreOption) (*Store, error)
+```
+NewStore returns a Store backed by kc. If prefix is non-empty, keys are
+stored with "<prefix>/" prepended to the service name, which is how two
+Stores over one keychain keep separate namespaces. An error is returned if
+the lock directory cannot be created.
+
+
+
+### Methods
+
+```go
+func (s *Store) Delete(ctx context.Context, key string, ifMatch objstore.Version) error
+```
+Delete implements objstore.Store.
+
+
+```go
+func (s *Store) Get(ctx context.Context, key string) ([]byte, objstore.Version, error)
+```
+Get implements objstore.Store.
+
+
+```go
+func (s *Store) List(ctx context.Context, prefix string) iter.Seq2[string, error]
+```
+List implements objstore.Lister. Note that the keychain is queried for every
+secure note whose service name starts with the Store's prefix, and that the
+cost of a call is therefore that of the whole namespace rather than of the
+keys returned.
+
+
+```go
+func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.PutOptions) (objstore.Version, error)
+```
+Put implements objstore.Store.
+
+
+```go
+func (s *Store) Scope() objstore.Scope
+```
+Scope implements objstore.Store.
+
+
+```go
+func (s *Store) Take(ctx context.Context, key string) ([]byte, error)
+```
+Take implements objstore.Store.
+
+
+
+
+### Type StoreOption
+```go
+type StoreOption func(*storeOptions)
+```
+StoreOption configures a Store.
+
+### Functions
+
+```go
+func WithStoreLockDir(dir string) StoreOption
+```
+WithStoreLockDir sets the directory used for the advisory lock files
+that make a Store's read-modify-write sequences atomic across processes,
+see objstore.NewFileLocker. The default is a directory under os.TempDir,
+which is adequate for processes running as the same user; a directory that
+all of the users sharing a keychain can write to is required otherwise.
+
+An empty string selects an in-process lock instead, and so a Store whose
+Scope is objstore.ScopeProcess rather than objstore.ScopeHost: two processes
+will then interleave a read-modify-write and lose writes.
+
+
+```go
+func WithStoreLocker(l objstore.Locker, scope objstore.Scope) StoreOption
+```
+WithStoreLocker sets the Locker used to serialize operations on a key,
+and the Scope that the Store reports as a result; it is the caller's
+responsibility that the two agree. It is intended for a lock whose scope
+exceeds a single host, such as the objstore.NewLeaseLocker over a shared
+Store that objstore.ScopeGlobal requires. A nil Locker leaves the default,
+or whatever WithStoreLockDir selected, in place.
 
 
 
