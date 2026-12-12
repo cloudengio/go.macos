@@ -79,6 +79,35 @@ and using theirs would discard half of what the configuration said.
 
 
 ## Types
+### Type Adjustment
+```go
+type Adjustment struct {
+	// AllowFragments are SBPL fragments appended to the profile's grants,
+	// emitted verbatim; see [cmdperms.Profile].
+	AllowFragments []string
+	// Env, if not nil, is applied to the environment that the decision
+	// produced and returns the one the command is given.
+	Env func(env []string) []string
+	// Done, if not nil, is called once the command has exited, or if it could
+	// not be started.
+	Done func()
+}
+```
+Adjustment is what a [DecisionHook] adds to what the configuration decided.
+Every field is optional.
+
+
+### Type DecisionHook
+```go
+type DecisionHook func(ctx context.Context, dec *permissions.Decision) (Adjustment, error)
+```
+DecisionHook is called with the decision for an allowed command,
+before its profile is rendered. It is for a caller that has to act on the
+decision to finish the profile - starting a proxy for the network ACLs that
+[permissions.Decision.NetACLs] carries, say, and granting access to its
+port. An error refuses the command.
+
+
 ### Type Matcher
 ```go
 type Matcher struct {
@@ -117,6 +146,13 @@ Matcher.
 
 
 ### Methods
+
+```go
+func (m *Matcher) Check(ctx context.Context, argv, env []string) (bool, string)
+```
+Check implements [cmdrunner.Checker], reporting what the configuration would
+decide for argv without running it.
+
 
 ```go
 func (m *Matcher) Eval(ctx context.Context, argv ...string) (string, *permissions.Decision, error)
@@ -167,6 +203,47 @@ caller's would discard it. A cmd with its Env already set is refused with
 [ErrEnvNotFromPolicy] rather than having it replaced silently, since one
 file governs both the kernel policy and the environment and a caller who set
 Env meant something by it.
+
+
+```go
+func (m *Matcher) Starter(opts ...StarterOption) cmdrunner.ProcessStarter
+```
+Starter returns a [cmdrunner.ProcessStarter] that runs each command
+under the profile that the matcher decides for it. A command that the
+configuration does not allow is refused with an error that wraps both
+[cmdrunner.ErrDenied] and [cmdperms.ErrNotAllowed].
+
+Cmd.Env is what the configuration's environment filters are applied to,
+so an environment set through the Chain or Spec is subject to the policy,
+as it is for cmdperm. This differs from [Matcher.Run], which requires
+Cmd.Env to be unset and starts from this process's own environment.
+
+Cmd.Path must be absolute, which is so for any command that os/exec.Command
+resolved from a bare name.
+
+
+
+
+### Type StarterOption
+```go
+type StarterOption func(*starter)
+```
+StarterOption configures [Matcher.Starter].
+
+### Functions
+
+```go
+func WithDecisionHook(h DecisionHook) StarterOption
+```
+WithDecisionHook sets the hook called for each allowed command.
+
+
+```go
+func WithProfileObserver(f func(action string, env []string, profile string)) StarterOption
+```
+WithProfileObserver sets a function that is called with the action matched,
+the environment the command is given and the profile it runs under, just
+before it starts. It is for showing what a command was allowed to do.
 
 
 

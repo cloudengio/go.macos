@@ -191,14 +191,14 @@ func NewCommandRunner(opts ...CommandRunnerOption) *CommandRunner {
 	if options.dryRun {
 		exec = cmdrunner.NewDryRunExecutor(nil)
 	} else {
-		var execOpts []cmdrunner.OSExecutorOption
+		var execOpts []cmdrunner.ProcessRunnerOption
 		if options.stdout != nil {
 			execOpts = append(execOpts, cmdrunner.WithDefaultStdout(options.stdout))
 		}
 		if options.stderr != nil {
 			execOpts = append(execOpts, cmdrunner.WithDefaultStderr(options.stderr))
 		}
-		exec = cmdrunner.NewOSExecutor(execOpts...)
+		exec = cmdrunner.NewProcessRunner(execOpts...)
 	}
 	return &CommandRunner{
 		options:  options,

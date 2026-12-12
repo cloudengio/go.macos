@@ -187,43 +187,50 @@ func runConfined(ctx context.Context, fl *runFlags, args []string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	// Check rather than Eval, because the profile cannot be rendered until the
-	// proxy below has a port: the grant that reaches it is part of the profile.
-	dec, err := cmdperms.Check(ctx, m.Policy, argv, os.Environ())
-	if err != nil {
-		return 0, err
-	}
-	env := dec.Env()
-	var extraAllow []string
-	if acls := dec.NetACLs(); len(acls) > 0 && !fl.NoProxy {
+	// The proxy is started from a decision hook because the grant that reaches
+	// it is part of the profile, which cannot be rendered until the proxy has a
+	// port.
+	hook := func(ctx context.Context, dec *permissions.Decision) (seatbelt.Adjustment, error) {
+		acls := dec.NetACLs()
+		if len(acls) == 0 || fl.NoProxy {
+			return seatbelt.Adjustment{}, nil
+		}
 		port, stopProxy, err := startWebProxy(ctx, acls...)
 		if err != nil {
-			return 0, fmt.Errorf("starting network proxy: %w", err)
+			return seatbelt.Adjustment{}, fmt.Errorf("starting network proxy: %w", err)
 		}
-		defer stopProxy()
 		netFrag, err := sbpl.NetworkOutboundTCP(fmt.Sprintf("localhost:%d", port))
 		if err != nil {
-			return 0, err
+			stopProxy()
+			return seatbelt.Adjustment{}, err
 		}
-		extraAllow = append(extraAllow, netFrag)
-		env = withProxyEnv(env, fmt.Sprintf("http://127.0.0.1:%d", port))
+		return seatbelt.Adjustment{
+			AllowFragments: []string{netFrag},
+			Env: func(env []string) []string {
+				return withProxyEnv(env, fmt.Sprintf("http://127.0.0.1:%d", port))
+			},
+			Done: stopProxy,
+		}, nil
 	}
-	profile, err := cmdperms.Profile(argv, dec, extraAllow...)
-	if err != nil {
-		return 0, err
-	}
+	opts := []seatbelt.StarterOption{seatbelt.WithDecisionHook(hook)}
 	if fl.Print {
-		_ = writeProfile(os.Stderr, dec.Action(), env, profile)
+		opts = append(opts, seatbelt.WithProfileObserver(func(action string, env []string, profile string) {
+			_ = writeProfile(os.Stderr, action, env, profile)
+		}))
 	}
-	// Not [seatbelt.Matcher.Run], which takes the environment from the decision
-	// and refuses a cmd that has one: the proxy variables have to be added to
-	// what the configuration decided, so this builds the command itself.
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv was approved by cmdperms.Check
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv is checked by the starter
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = env
-	return exitCode(sbexec.Run(profile, cmd))
+	finish, err := m.Starter(opts...).Start(ctx, cmd)
+	if err != nil {
+		return 0, err
+	}
+	err = cmd.Wait()
+	if finish != nil {
+		finish()
+	}
+	return exitCode(err)
 }
 
 func startWebProxy(ctx context.Context, acls ...permissions.NetworkACLConfig) (int, func(), error) {
