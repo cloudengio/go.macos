@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 
 	"cloudeng.io/cmdutil/cmdrunner"
 	"cloudeng.io/cmdutil/permissions"
@@ -69,8 +71,9 @@ type starter struct {
 // is for cmdperm. This differs from [Matcher.Run], which requires Cmd.Env to
 // be unset and starts from this process's own environment.
 //
-// Cmd.Path must be absolute, which is so for any command that
-// [os/exec.Command] resolved from a bare name.
+// The configuration is matched against Cmd.Path, the program that will run,
+// made absolute, rather than the name in Cmd.Args[0], so that a rule applies
+// however the command is named. Cmd.Path must be a program that exists.
 func (m *Matcher) Starter(opts ...StarterOption) cmdrunner.ProcessStarter {
 	s := &starter{m: m}
 	for _, o := range opts {
@@ -80,8 +83,14 @@ func (m *Matcher) Starter(opts ...StarterOption) cmdrunner.ProcessStarter {
 }
 
 // Check implements [cmdrunner.Checker], reporting what the configuration
-// would decide for argv without running it.
+// would decide for argv without running it. As for [Matcher.Starter], argv[0]
+// is resolved to the program that would run, and a command that cannot be
+// resolved is refused.
 func (m *Matcher) Check(ctx context.Context, argv, env []string) (bool, string) {
+	argv, err := permissions.ParseCommandLine(argv)
+	if err != nil {
+		return false, err.Error()
+	}
 	dec, err := cmdperms.Check(ctx, m.Policy, argv, env)
 	if err != nil {
 		if dec != nil {
@@ -98,10 +107,21 @@ func (s *starter) Start(ctx context.Context, cmd *exec.Cmd) (func(), error) {
 	if env == nil {
 		env = osEnviron()
 	}
-	argv := cmd.Args
-	if len(argv) == 0 {
-		argv = []string{cmd.Path}
+	if cmd.Err != nil {
+		return nil, cmd.Err
 	}
+	// The policy is matched against the program that will run, cmd.Path,
+	// rather than the name that cmd.Args gives it.
+	path, err := filepath.Abs(cmd.Path)
+	if err != nil {
+		return nil, err
+	}
+	argv := slices.Clone(cmd.Args)
+	if len(argv) == 0 {
+		argv = []string{path}
+	}
+	name := argv[0]
+	argv[0] = path
 	dec, err := cmdperms.Check(ctx, s.m.Policy, argv, env)
 	if err != nil {
 		return nil, denied(err)
@@ -129,7 +149,8 @@ func (s *starter) Start(ctx context.Context, cmd *exec.Cmd) (func(), error) {
 	if s.observe != nil {
 		s.observe(dec.Action(), decided, profile)
 	}
-	cmd.Args, cmd.Env = argv, decided
+	argv[0] = name
+	cmd.Path, cmd.Args, cmd.Env = path, argv, decided
 	if err := sbexec.Start(profile, cmd); err != nil {
 		finish()
 		return nil, err

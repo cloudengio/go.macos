@@ -150,8 +150,10 @@ Matcher.
 ```go
 func (m *Matcher) Check(ctx context.Context, argv, env []string) (bool, string)
 ```
-Check implements [cmdrunner.Checker], reporting what the configuration would
-decide for argv without running it.
+Check implements [cmdrunner.Checker], reporting what the configuration
+would decide for argv without running it. As for [Matcher.Starter],
+argv[0] is resolved to the program that would run, and a command that cannot
+be resolved is refused.
 
 
 ```go
@@ -218,8 +220,9 @@ so an environment set through the Chain or Spec is subject to the policy,
 as it is for cmdperm. This differs from [Matcher.Run], which requires
 Cmd.Env to be unset and starts from this process's own environment.
 
-Cmd.Path must be absolute, which is so for any command that os/exec.Command
-resolved from a bare name.
+The configuration is matched against Cmd.Path, the program that will run,
+made absolute, rather than the name in Cmd.Args[0], so that a rule applies
+however the command is named. Cmd.Path must be a program that exists.
 
 
 
