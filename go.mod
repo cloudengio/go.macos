@@ -3,22 +3,22 @@ module cloudeng.io/macos
 go 1.27.4
 
 require (
-	cloudeng.io/algo v0.0.0-20261211200254-402a023bdfa8
-	cloudeng.io/aws v0.0.0-20261113223917-0169958b35e4
+	cloudeng.io/algo v0.0.0-20261211214813-2996018581fd
+	cloudeng.io/aws v0.0.0-20261211211349-08fbb3faa68f
 	cloudeng.io/cicd v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/cmdutil v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/encoding v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/errors v0.0.14-0.20260312171538-61fcde6ce278
+	cloudeng.io/cmdutil v0.0.0-20261213005701-54057fd3561a
+	cloudeng.io/encoding v0.0.0-20261213005701-54057fd3561a
+	cloudeng.io/errors v0.0.14-0.20261211200254-402a023bdfa8
 	cloudeng.io/file v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/linux v0.0.0-20261023180431-d097b266b2f7
-	cloudeng.io/logging v0.0.0-20261209054914-7a5e8300b957
+	cloudeng.io/linux v0.0.0-20261211225429-d00b8ae6dacf
+	cloudeng.io/logging v0.0.0-20261211214813-2996018581fd
 	cloudeng.io/os v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/security v0.0.0-20261211214813-2996018581fd
-	cloudeng.io/sync v0.0.13
-	cloudeng.io/text v0.0.16-0.20260624171915-da98fe9dec2b
-	cloudeng.io/vms v0.0.0-20261211214813-2996018581fd
+	cloudeng.io/security v0.0.0-20261213005701-54057fd3561a
+	cloudeng.io/sync v0.0.14-0.20261211200254-402a023bdfa8
+	cloudeng.io/text v0.0.16-0.20261211200254-402a023bdfa8
+	cloudeng.io/vms v0.0.0-20261213005701-54057fd3561a
 	cloudeng.io/webapp v0.0.0-20261211000544-78c3ac4055c4
-	github.com/aws/smithy-go v1.29.0
+	github.com/aws/smithy-go v1.30.0
 	github.com/cloudengio/go-keychain v0.0.0-20261014235732-bd9bcf9f8cd6
 	github.com/cloudengio/keyctl v0.0.0-20251205212509-b187ca61e8c2
 	golang.org/x/sys v0.51.0
@@ -27,9 +27,9 @@ require (
 )
 
 require (
-	cloudeng.io/net v0.0.0-20261210230930-795a3232599c // indirect
-	cloudeng.io/sys v0.0.0-20261210203704-21556aa4465e // indirect
-	cloudeng.io/types v0.0.0-20261210203704-21556aa4465e // indirect
+	cloudeng.io/net v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/sys v0.0.0-20261213005701-54057fd3561a // indirect
+	cloudeng.io/types v0.0.0-20261211214813-2996018581fd // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/aws/aws-sdk-go-v2 v1.49.1 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.30 // indirect
@@ -64,7 +64,6 @@ require (
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/grpc-ecosystem/grpc-gateway/v2 v2.33.0 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
@@ -82,4 +81,5 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261026165753-2ffab32bce7e // indirect
 )
