@@ -25,7 +25,7 @@ type Scope struct {
 
 // Compile compiles cfg against the registries a seatbelt policy needs:
 // [Registry] first (so seatbelt handles read_regex and write_regex, and via
-// them read_glob and write_glob), followed by [permissions.DefaultRegistry] for
+// them read_glob, write_glob and the read_write shorthands), followed by [permissions.DefaultRegistry] for
 // the action and environment functions, plus any extra a caller has of its own.
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error) {
 	return CompileScoped(ctx, cfg, Scope{}, extra...)

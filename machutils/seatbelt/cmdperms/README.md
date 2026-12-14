@@ -11,13 +11,14 @@ enforces it.
 It provides two things:
 
   - every function in [permissions.EssentialFuncs] that is not built
-    in to the permissions package itself: net_connect and signal,
-    plus seatbelt implementations of read_regex, write_regex, exec_regex
-    (and via them read_glob, write_glob and exec_glob), and action ahead of
-    [permissions.DefaultRegistry] so they render as SBPL rules. [Compile]
-    also exposes named allow actions to use('action-name') and enforces that
-    subcommands permitted via action(...) run with the same permissions as
-    the parent.
+    in to the permissions package itself: net_connect and signal, plus
+    seatbelt implementations of read_regex, write_regex, exec_regex (and
+    via them read_glob, write_glob, exec_glob and the read_write_glob and
+    read_write_regex shorthands, which the permissions package expands),
+    and action ahead of [permissions.DefaultRegistry] so they render as SBPL
+    rules. [Compile] also exposes named allow actions to use('action-name')
+    and enforces that subcommands permitted via action(...) run with the
+    same permissions as the parent.
   - the functions implied by what cloudeng.io/macos/machutils/seatbelt/sbpl
     can express but the essential vocabulary does not name: mach_lookup and
     process. Mach is a macOS mechanism with no counterpart elsewhere, and
@@ -211,10 +212,10 @@ carries the reason.
 func Compile(ctx context.Context, cfg *permissions.Config, extra ...*permissions.Registry) (*permissions.Policy, error)
 ```
 Compile compiles cfg against the registries a seatbelt policy needs:
-[Registry] first (so seatbelt handles read_regex and write_regex, and via
-them read_glob and write_glob), followed by [permissions.DefaultRegistry]
-for the action and environment functions, plus any extra a caller has of its
-own.
+[Registry] first (so seatbelt handles read_regex and write_regex,
+and via them read_glob, write_glob and the read_write shorthands), followed
+by [permissions.DefaultRegistry] for the action and environment functions,
+plus any extra a caller has of its own.
 
 ### Func CompileScoped
 ```go

@@ -15,7 +15,8 @@ import (
 
 // fileRegexPermission is the compiled form of the filesystem permission
 // functions named by [permissions.FileFuncs] (read_regex, write_regex and
-// exec_regex, and via them read_glob, write_glob and exec_glob).
+// exec_regex, and via them read_glob, write_glob and exec_glob, and the
+// read_write shorthands, which the permissions package expands).
 type fileRegexPermission struct {
 	op       string
 	fn       string
