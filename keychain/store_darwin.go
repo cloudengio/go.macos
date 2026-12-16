@@ -170,20 +170,37 @@ func (s *Store) Put(ctx context.Context, key string, data []byte, opts objstore.
 
 	payload := encodeStorePayload(data)
 	svc := s.serviceName(key)
-	write := s.kc.WriteSecureNote
-	if exists {
-		write = s.kc.UpdateSecureNote
-	}
-	if err := write(svc, payload); err != nil {
-		// The item was created or removed by something that does not take
-		// this Store's lock, which the conditions were tested against: the
-		// precondition no longer holds, whichever of them it was.
-		if errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrNotExist) {
+	if err := s.writeLocked(svc, payload, exists); err != nil {
+		if !errors.Is(err, fs.ErrExist) && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		// The item was created or removed between the read above and this
+		// write by something that does not take this Store's lock, so the
+		// operation chosen from that read was the wrong one of the two.
+		if opts.IfMatch != "" || opts.IfAbsent {
+			// The precondition was tested against state that has just been
+			// shown to be stale, so it no longer holds, whichever it was.
 			return "", objstore.ConflictError(key, "the item was changed by another writer")
 		}
-		return "", err
+		// Nothing was required of the item's prior state, so there is no
+		// precondition to have failed and reporting a conflict would invite a
+		// retry that takes this same branch again: write it as it now is. A
+		// further change can defeat this in turn, which is inherent in storage
+		// whose read-modify-write this Store cannot make atomic.
+		if err := s.writeLocked(svc, payload, !exists); err != nil {
+			return "", err
+		}
 	}
 	return objstore.ContentVersion(data), nil
+}
+
+// writeLocked creates or updates the secure note for svc according to whether
+// the item is believed to exist. It must be called with key's lock held.
+func (s *Store) writeLocked(svc string, payload []byte, exists bool) error {
+	if exists {
+		return s.kc.UpdateSecureNote(svc, payload)
+	}
+	return s.kc.WriteSecureNote(svc, payload)
 }
 
 // Delete implements objstore.Store.

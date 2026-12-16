@@ -385,9 +385,11 @@ see objstore.NewFileLocker. The default is a directory under os.TempDir,
 which is adequate for processes running as the same user; a directory that
 all of the users sharing a keychain can write to is required otherwise.
 
-An empty string selects an in-process lock instead, and so a Store whose
-Scope is objstore.ScopeProcess rather than objstore.ScopeHost: two processes
-will then interleave a read-modify-write and lose writes.
+An empty string selects objstore.NewKeyedLocker instead, and so a Store
+whose Scope is objstore.ScopeProcess rather than objstore.ScopeHost:
+two processes will then interleave a read-modify-write and lose writes.
+That Locker uses the process-wide lock, so every Store in this process that
+selects it excludes the others, whichever keychain they are over.
 
 
 ```go

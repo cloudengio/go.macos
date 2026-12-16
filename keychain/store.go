@@ -5,12 +5,10 @@
 package keychain
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 
 	"cloudeng.io/file/objstore"
-	"cloudeng.io/sync/ctxsync"
 )
 
 // StoreOption configures a Store.
@@ -29,9 +27,11 @@ type storeOptions struct {
 // is adequate for processes running as the same user; a directory that all of
 // the users sharing a keychain can write to is required otherwise.
 //
-// An empty string selects an in-process lock instead, and so a Store whose
-// Scope is objstore.ScopeProcess rather than objstore.ScopeHost: two
-// processes will then interleave a read-modify-write and lose writes.
+// An empty string selects objstore.NewKeyedLocker instead, and so a Store
+// whose Scope is objstore.ScopeProcess rather than objstore.ScopeHost: two
+// processes will then interleave a read-modify-write and lose writes. That
+// Locker uses the process-wide lock, so every Store in this process that
+// selects it excludes the others, whichever keychain they are over.
 func WithStoreLockDir(dir string) StoreOption {
 	return func(o *storeOptions) {
 		o.lockDir = dir
@@ -75,32 +75,13 @@ func (o storeOptions) resolve() (objstore.Locker, objstore.Scope, error) {
 	case o.lockerSet:
 		return o.locker, o.scope, nil
 	case o.lockDir == "":
-		return keyedLocker{ctxsync.NewKeyedMutex(ctxsync.DefaultStripes)}, objstore.ScopeProcess, nil
+		return objstore.NewKeyedLocker(), objstore.ScopeProcess, nil
 	}
 	l, err := objstore.NewFileLocker(o.lockDir)
 	if err != nil {
 		return nil, 0, err
 	}
 	return l, objstore.ScopeHost, nil
-}
-
-// keyedLocker is the in-process Locker used when no lock directory is
-// configured. It provides the same exclusion that objstore.NewFileLocker does
-// within one process and none beyond it.
-type keyedLocker struct {
-	locks *ctxsync.KeyedMutex
-}
-
-// Lock implements objstore.Locker.
-func (l keyedLocker) Lock(ctx context.Context, key string) (func(context.Context) error, error) {
-	unlock, err := l.locks.Lock(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	return func(context.Context) error {
-		unlock()
-		return nil
-	}, nil
 }
 
 // NoteStore defines the keychain operations used by Store.
