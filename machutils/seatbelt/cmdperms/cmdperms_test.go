@@ -140,6 +140,14 @@ func TestGrants(t *testing.T) {
 		{"read_glob('/private/var/log/*.log')", []string{`(allow file-read* file-map-executable (regex #"^/private/var/log/[^/]*\.log$"))`}},
 		{`write_regex('^/private/tmp/work/.*$')`, []string{`(allow file-write* (regex #"^/private/tmp/work/.*$"))`}},
 		{"write_glob('/tmp/**')", []string{`(allow file-write* (regex #"^/private/tmp(/[^/]*)*$") (regex #"^/tmp(/[^/]*)*$"))`}},
+		{"read_write_glob('/tmp/**')", []string{
+			`(allow file-read* file-map-executable (regex #"^/private/tmp(/[^/]*)*$") (regex #"^/tmp(/[^/]*)*$"))`,
+			`(allow file-write* (regex #"^/private/tmp(/[^/]*)*$") (regex #"^/tmp(/[^/]*)*$"))`,
+		}},
+		{`read_write_regex('^/private/tmp/work/.*$')`, []string{
+			`(allow file-read* file-map-executable (regex #"^/private/tmp/work/.*$"))`,
+			`(allow file-write* (regex #"^/private/tmp/work/.*$"))`,
+		}},
 		{`exec_regex('^/bin/echo$')`, []string{`(allow process-exec (regex #"^/bin/echo$"))`}},
 		{"exec_glob('/usr/bin/*')", []string{`(allow process-exec (regex #"^/usr/bin/[^/]*$"))`}},
 		{"net_connect('127.0.0.1:8080')", []string{`(allow network-outbound (remote tcp "localhost:8080"))`}},

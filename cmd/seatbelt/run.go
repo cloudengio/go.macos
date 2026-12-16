@@ -37,6 +37,7 @@ type ExecFlags struct {
 	Print        bool            `subcmd:"print-profile,false,write the rendered profile and the permissions it came from to stderr before running the command"`
 	Read         flags.Repeating `subcmd:"read,,additional read_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
 	Write        flags.Repeating `subcmd:"write,,additional write_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
+	ReadWrite    flags.Repeating `subcmd:"read-write,,additional read_write_glob patterns to allow (repeatable) that are both readable and writable; relative paths are resolved against the current directory"`
 	Exec         flags.Repeating `subcmd:"exec,,additional exec_glob patterns to allow (repeatable); relative paths are resolved against the current directory"`
 	Action       string          `subcmd:"action,,restrict matching to the named allow action"`
 	ParentAction string          `subcmd:"parent-action,,restrict matching to child allow actions permitted by this named parent action"`
@@ -60,7 +61,7 @@ func evaluate(ctx context.Context, m *seatbelt.Matcher, args []string) (string, 
 }
 
 // compileFlags compiles the matcher configured by fl, including any --read,
-// --write, or --exec glob flags and action scoping.
+// --write, --read-write, or --exec glob flags and action scoping.
 func compileFlags(ctx context.Context, fl *ExecFlags) (*seatbelt.Matcher, error) {
 	for _, flag := range []struct {
 		name   string
@@ -68,6 +69,7 @@ func compileFlags(ctx context.Context, fl *ExecFlags) (*seatbelt.Matcher, error)
 	}{
 		{"--read", fl.Read.Values},
 		{"--write", fl.Write.Values},
+		{"--read-write", fl.ReadWrite.Values},
 		{"--exec", fl.Exec.Values},
 	} {
 		if slices.Contains(flag.values, "") {
@@ -75,7 +77,7 @@ func compileFlags(ctx context.Context, fl *ExecFlags) (*seatbelt.Matcher, error)
 		}
 	}
 	var mods []func(*permissions.Config)
-	if len(fl.Read.Values) > 0 || len(fl.Write.Values) > 0 || len(fl.Exec.Values) > 0 {
+	if len(fl.Read.Values) > 0 || len(fl.Write.Values) > 0 || len(fl.ReadWrite.Values) > 0 || len(fl.Exec.Values) > 0 {
 		cwd, err := os.Getwd()
 		if err != nil {
 			return nil, err
@@ -88,6 +90,11 @@ func compileFlags(ctx context.Context, fl *ExecFlags) (*seatbelt.Matcher, error)
 		if len(fl.Write.Values) > 0 {
 			mods = append(mods, func(c *permissions.Config) {
 				c.AllowWriteGlob(cwd, fl.Write.Values...)
+			})
+		}
+		if len(fl.ReadWrite.Values) > 0 {
+			mods = append(mods, func(c *permissions.Config) {
+				c.AllowReadWriteGlob(cwd, fl.ReadWrite.Values...)
 			})
 		}
 		if len(fl.Exec.Values) > 0 {

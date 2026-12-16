@@ -626,15 +626,18 @@ allow:
 		"--read=./**",
 		"--read=*.go",
 		"--write=out/**",
+		"--read-write=data/**",
 		"--exec=bin/*",
 		"--", "/bin/ls")
 	if err != nil {
-		t.Fatalf("profile with --read/--write/--exec: %v (stderr: %s)", err, stderr)
+		t.Fatalf("profile with --read/--write/--read-write/--exec: %v (stderr: %s)", err, stderr)
 	}
 	for _, want := range []string{
 		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s(/[^/]*)*$")`, resolvedDir),
 		fmt.Sprintf(`(regex #"^%s/[^/]*\.go$")`, resolvedDir),
 		fmt.Sprintf(`(allow file-write* (regex #"^%s/out(/[^/]*)*$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-read* file-map-executable (regex #"^%s/data(/[^/]*)*$")`, resolvedDir),
+		fmt.Sprintf(`(allow file-write* (regex #"^%s/data(/[^/]*)*$")`, resolvedDir),
 		fmt.Sprintf(`(allow process-exec (regex #"^%s/bin/[^/]*$")`, resolvedDir),
 	} {
 		if !strings.Contains(stdout, want) {
@@ -645,6 +648,9 @@ allow:
 	for _, bad := range []string{"", "a/**/b"} {
 		if _, _, err := run(t, "--config="+cfg, "profile", "--read="+bad, "--", "/bin/ls"); err == nil {
 			t.Errorf("expected error for invalid --read=%q", bad)
+		}
+		if _, _, err := run(t, "--config="+cfg, "profile", "--read-write="+bad, "--", "/bin/ls"); err == nil {
+			t.Errorf("expected error for invalid --read-write=%q", bad)
 		}
 		if _, _, err := run(t, "--config="+cfg, "profile", "--exec="+bad, "--", "/bin/ls"); err == nil {
 			t.Errorf("expected error for invalid --exec=%q", bad)

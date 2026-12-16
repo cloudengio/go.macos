@@ -11,7 +11,9 @@
 //   - every function in [permissions.EssentialFuncs] that is not built in to
 //     the permissions package itself: net_connect and signal, plus seatbelt
 //     implementations of read_regex, write_regex, exec_regex (and via them
-//     read_glob, write_glob and exec_glob), and action ahead of
+//     read_glob, write_glob, exec_glob and the read_write_glob and
+//     read_write_regex shorthands, which the permissions package expands),
+//     and action ahead of
 //     [permissions.DefaultRegistry] so they render as SBPL rules. [Compile]
 //     also exposes named allow actions to use('action-name') and enforces that
 //     subcommands permitted via action(...) run with the same permissions as
