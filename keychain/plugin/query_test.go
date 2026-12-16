@@ -48,21 +48,32 @@ func writeTestNote(t *testing.T, service, account string, data []byte) {
 // binary of the parent package is when "go test ./..." runs the two
 // concurrently, and the query then reports no matches for an item that is
 // there and is returned by the next query a moment later.
+func retryUntil(t *testing.T, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !fn() {
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func waitForNote(t *testing.T, service string) {
 	t.Helper()
 	re := regexp.MustCompile("^" + regexp.QuoteMeta(service) + "$")
 	kc := keychain.New(keychain.KeychainFileBased, "")
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		attrs, err := kc.Query(keychain.Filter{Service: re})
-		if err == nil && len(attrs) > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("secure note %v is not visible to a query: %v matches, error %v",
-				service, len(attrs), err)
-		}
-		time.Sleep(10 * time.Millisecond)
+	var (
+		attrs []keychain.Attributes
+		err   error
+	)
+	retryUntil(t, func() bool {
+		attrs, err = kc.Query(keychain.Filter{Service: re})
+		return err == nil && len(attrs) > 0
+	})
+	if err != nil || len(attrs) == 0 {
+		t.Fatalf("secure note %v is not visible to a query: %v matches, error %v",
+			service, len(attrs), err)
 	}
 }
 
@@ -112,21 +123,21 @@ func handleKeyname(t *testing.T, keyname string, cfg plugin.Config) *plugins.Res
 // item that is genuinely absent still fails, at the deadline.
 func queryUntil(t *testing.T, want int, cfg plugin.Config) ([]keychain.Attributes, *plugins.Response) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		resp := handle(t, cfg)
+	var (
+		attrs []keychain.Attributes
+		resp  *plugins.Response
+	)
+	retryUntil(t, func() bool {
+		resp = handle(t, cfg)
 		if resp.Error != nil {
 			t.Fatalf("query: %v", resp.Error)
 		}
-		var attrs []keychain.Attributes
 		if err := json.Unmarshal(resp.Contents, &attrs); err != nil {
 			t.Fatalf("unmarshaling %q: %v", resp.Contents, err)
 		}
-		if len(attrs) == want || time.Now().After(deadline) {
-			return attrs, resp
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return len(attrs) == want
+	})
+	return attrs, resp
 }
 
 // TestServerQuery verifies that a request carrying a query filter is
@@ -137,11 +148,12 @@ func TestServerQuery(t *testing.T) {
 	const contents = "plugin-query-contents"
 	writeTestNote(t, service, "query-account", []byte(contents))
 
+	serviceRE := "^" + regexp.QuoteMeta(service) + "$"
 	attrs, resp := queryUntil(t, 1, plugin.Config{
 		Type: keychain.KeychainFileBased,
 		Op:   plugin.OpQuery,
 		QueryFilter: keychain.FilterSpec{
-			Service: "^" + service + "$",
+			Service: serviceRE,
 		},
 	})
 	if got, want := len(attrs), 1; got != want {
@@ -166,7 +178,7 @@ func TestServerQuery(t *testing.T) {
 		Type:        keychain.KeychainFileBased,
 		Op:          plugin.OpQuery,
 		Account:     "a-different-account",
-		QueryFilter: keychain.FilterSpec{Service: "^" + service + "$"},
+		QueryFilter: keychain.FilterSpec{Service: serviceRE},
 	})
 	if resp.Error != nil {
 		t.Fatalf("query: %v", resp.Error)
@@ -211,23 +223,19 @@ func TestConfigQueryDirect(t *testing.T) {
 		KeychainPluginBundle: "/nonexistent/cloudeng-keychain-plugin.app",
 		Type:                 keychain.KeychainFileBased,
 	}
-	spec := keychain.FilterSpec{Service: "^" + service + "$"}
+	spec := keychain.FilterSpec{Service: "^" + regexp.QuoteMeta(service) + "$"}
 	// Retried for the reason given for queryUntil: a query can report no
 	// items for an item that is there.
 	var attrs []keychain.Attributes
 	var binary string
 	var err error
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	retryUntil(t, func() bool {
 		attrs, binary, err = cfg.Query(t.Context(), spec)
 		if err != nil {
 			t.Fatalf("Query: %v", err)
 		}
-		if len(attrs) == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return len(attrs) == 1
+	})
 	if len(binary) != 0 {
 		t.Errorf("plugin binary = %q, want it to be empty for a direct query", binary)
 	}
