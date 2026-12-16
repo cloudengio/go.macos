@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"cloudeng.io/encoding/json/jsonmsgs"
 	"cloudeng.io/macos/keychain"
@@ -36,6 +38,43 @@ func writeTestNote(t *testing.T, service, account string, data []byte) {
 			t.Logf("failed to delete secure note %v: %v", service, err)
 		}
 	})
+	waitForNote(t, service)
+}
+
+// waitForNote waits until service is visible to a query, which it need not be
+// as soon as the write returns: the keychain daemon can take a moment to make
+// a newly added item visible to a subsequent search. It does so often enough
+// to matter when another process is using the same keychain, as the test
+// binary of the parent package is when "go test ./..." runs the two
+// concurrently, and the query then reports no matches for an item that is
+// there and is returned by the next query a moment later.
+func retryUntil(t *testing.T, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !fn() {
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitForNote(t *testing.T, service string) {
+	t.Helper()
+	re := regexp.MustCompile("^" + regexp.QuoteMeta(service) + "$")
+	kc := keychain.New(keychain.KeychainFileBased, "")
+	var (
+		attrs []keychain.Attributes
+		err   error
+	)
+	retryUntil(t, func() bool {
+		attrs, err = kc.Query(keychain.Filter{Service: re})
+		return err == nil && len(attrs) > 0
+	})
+	if err != nil || len(attrs) == 0 {
+		t.Fatalf("secure note %v is not visible to a query: %v matches, error %v",
+			service, len(attrs), err)
+	}
 }
 
 // handle runs a request through a plugin Server as the plugin binary does,
@@ -69,6 +108,38 @@ func handleKeyname(t *testing.T, keyname string, cfg plugin.Config) *plugins.Res
 	return srv.HandleRequest(t.Context(), rCfg, rReq)
 }
 
+// queryUntil runs a query request repeatedly until it reports want items, or
+// until a deadline passes, and returns the attributes and response of the
+// last attempt.
+//
+// A query intermittently reports no items for an item that is there, and
+// returns it again a moment later; it is markedly more likely whilst another
+// process is using the same keychain, as the parent package's test binary is
+// when "go test ./..." runs the two concurrently. The keychain daemon answers
+// a search it cannot service at that moment exactly as it answers a search
+// that matched nothing, so neither this package nor the one it calls can tell
+// those apart, and asking again is the only recourse. Retrying here is
+// therefore part of what is being tested, not a workaround for slowness: an
+// item that is genuinely absent still fails, at the deadline.
+func queryUntil(t *testing.T, want int, cfg plugin.Config) ([]keychain.Attributes, *plugins.Response) {
+	t.Helper()
+	var (
+		attrs []keychain.Attributes
+		resp  *plugins.Response
+	)
+	retryUntil(t, func() bool {
+		resp = handle(t, cfg)
+		if resp.Error != nil {
+			t.Fatalf("query: %v", resp.Error)
+		}
+		if err := json.Unmarshal(resp.Contents, &attrs); err != nil {
+			t.Fatalf("unmarshaling %q: %v", resp.Contents, err)
+		}
+		return len(attrs) == want
+	})
+	return attrs, resp
+}
+
 // TestServerQuery verifies that a request carrying a query filter is
 // serviced as a query, the matching items' attributes being returned as JSON
 // in the response's contents.
@@ -77,20 +148,14 @@ func TestServerQuery(t *testing.T) {
 	const contents = "plugin-query-contents"
 	writeTestNote(t, service, "query-account", []byte(contents))
 
-	resp := handle(t, plugin.Config{
+	serviceRE := "^" + regexp.QuoteMeta(service) + "$"
+	attrs, resp := queryUntil(t, 1, plugin.Config{
 		Type: keychain.KeychainFileBased,
 		Op:   plugin.OpQuery,
 		QueryFilter: keychain.FilterSpec{
-			Service: "^" + service + "$",
+			Service: serviceRE,
 		},
 	})
-	if resp.Error != nil {
-		t.Fatalf("query: %v", resp.Error)
-	}
-	var attrs []keychain.Attributes
-	if err := json.Unmarshal(resp.Contents, &attrs); err != nil {
-		t.Fatalf("unmarshaling %q: %v", resp.Contents, err)
-	}
 	if got, want := len(attrs), 1; got != want {
 		t.Fatalf("got %v items, want %v: %s", got, want, resp.Contents)
 	}
@@ -113,7 +178,7 @@ func TestServerQuery(t *testing.T) {
 		Type:        keychain.KeychainFileBased,
 		Op:          plugin.OpQuery,
 		Account:     "a-different-account",
-		QueryFilter: keychain.FilterSpec{Service: "^" + service + "$"},
+		QueryFilter: keychain.FilterSpec{Service: serviceRE},
 	})
 	if resp.Error != nil {
 		t.Fatalf("query: %v", resp.Error)
@@ -158,11 +223,19 @@ func TestConfigQueryDirect(t *testing.T) {
 		KeychainPluginBundle: "/nonexistent/cloudeng-keychain-plugin.app",
 		Type:                 keychain.KeychainFileBased,
 	}
-	spec := keychain.FilterSpec{Service: "^" + service + "$"}
-	attrs, binary, err := cfg.Query(t.Context(), spec)
-	if err != nil {
-		t.Fatalf("Query: %v", err)
-	}
+	spec := keychain.FilterSpec{Service: "^" + regexp.QuoteMeta(service) + "$"}
+	// Retried for the reason given for queryUntil: a query can report no
+	// items for an item that is there.
+	var attrs []keychain.Attributes
+	var binary string
+	var err error
+	retryUntil(t, func() bool {
+		attrs, binary, err = cfg.Query(t.Context(), spec)
+		if err != nil {
+			t.Fatalf("Query: %v", err)
+		}
+		return len(attrs) == 1
+	})
 	if len(binary) != 0 {
 		t.Errorf("plugin binary = %q, want it to be empty for a direct query", binary)
 	}
@@ -209,20 +282,13 @@ func TestServerSetProperties(t *testing.T) {
 	}
 
 	// Verify the changes via a query.
-	queryResp := handle(t, plugin.Config{
+	attrs, _ := queryUntil(t, 1, plugin.Config{
 		Type: keychain.KeychainFileBased,
 		Op:   plugin.OpQuery,
 		QueryFilter: keychain.FilterSpec{
 			Service: "^" + service + "$",
 		},
 	})
-	if queryResp.Error != nil {
-		t.Fatalf("query: %v", queryResp.Error)
-	}
-	var attrs []keychain.Attributes
-	if err := json.Unmarshal(queryResp.Contents, &attrs); err != nil {
-		t.Fatalf("unmarshaling %q: %v", queryResp.Contents, err)
-	}
 	if got, want := len(attrs), 1; got != want {
 		t.Fatalf("got %v items, want %v", got, want)
 	}
